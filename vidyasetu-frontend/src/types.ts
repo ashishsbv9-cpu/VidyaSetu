@@ -15,9 +15,20 @@ export interface Question {
   options: string[];
 }
 
+export interface SyllabusFile {
+  id: number;
+  filename: string;
+  topic: string;
+  chunk_count: number;
+  question_count: number;
+  route: string;
+  created_at: string;
+}
+
 export interface SessionStartResponse {
   session_id: number;
   student_id: string;
+  syllabus_file: string;
   phase: "pre" | "post";
   questions: Question[];
 }
@@ -54,6 +65,7 @@ export interface TutorResponse {
 
 export interface StudentResult {
   student_id: string;
+  syllabus_file?: string | null;
   pre_score: number;
   post_score: number;
   delta: number;

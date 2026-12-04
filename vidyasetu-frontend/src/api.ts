@@ -6,6 +6,7 @@ import type {
   SessionStartResponse,
   Student,
   StudentResult,
+  SyllabusFile,
   TeacherSummary,
   TutorResponse,
 } from "./types";
@@ -25,20 +26,29 @@ export const api = {
   getHealth: (force = false) =>
     request<HealthStatus>(`/api/health/llm?force=${force}`),
 
+  getSyllabi: () =>
+    request<{ syllabi: SyllabusFile[] }>("/api/syllabi"),
+
   getStudents: () => request<{ students: Student[] }>("/api/students"),
 
-  startSession: (student_id: string, phase: "pre" | "post", language: Language) =>
+  startSession: (
+    student_id: string,
+    phase: "pre" | "post",
+    language: Language,
+    syllabus_file?: string
+  ) =>
     request<SessionStartResponse>("/api/session/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ student_id, phase, language }),
+      body: JSON.stringify({ student_id, phase, language, syllabus_file }),
     }),
 
   submitAnswer: (
     session_id: number,
     question_id: number,
     chosen_option_index: number,
-    hints_used = 0
+    hints_used = 0,
+    is_adaptive = false
   ) =>
     request<AnswerResponse>("/api/answer", {
       method: "POST",
@@ -48,6 +58,7 @@ export const api = {
         question_id,
         chosen_option_index,
         hints_used,
+        is_adaptive,
       }),
     }),
 
@@ -55,7 +66,8 @@ export const api = {
     student_id: string,
     question_id: number,
     misconception_id: string,
-    language: Language
+    language: Language,
+    syllabus_file?: string
   ) =>
     request<TutorResponse>("/api/tutor/explain", {
       method: "POST",
@@ -65,20 +77,29 @@ export const api = {
         question_id,
         misconception_id,
         language,
+        syllabus_file,
       }),
     }),
 
-  getResult: (student_id: string) =>
-    request<StudentResult>(`/api/result/${student_id}`),
+  getResult: (student_id: string, syllabus_file?: string) => {
+    const q = syllabus_file
+      ? `?syllabus_file=${encodeURIComponent(syllabus_file)}`
+      : "";
+    return request<StudentResult>(`/api/result/${student_id}${q}`);
+  },
 
   uploadTxt: (file: File, topic?: string) => {
     const form = new FormData();
     form.append("file", file);
     if (topic) form.append("topic", topic);
-    return request<{ status: string; filename: string; chunks_created: number }>(
-      "/teacher/upload-txt",
-      { method: "POST", body: form }
-    );
+    return request<{
+      status: string;
+      filename: string;
+      topic: string;
+      chunks_created: number;
+      questions_created: number;
+      route: string;
+    }>("/teacher/upload-txt", { method: "POST", body: form });
   },
 
   getTeacherSummary: () => request<TeacherSummary>("/api/teacher/summary"),

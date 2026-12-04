@@ -2,7 +2,15 @@ import json
 from datetime import datetime
 from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from app.db import get_conn, init_db, ingest_teacher_txt, log_decision
+from app.db import (
+    DEFAULT_SYLLABUS,
+    ensure_syllabus_questions,
+    get_conn,
+    ingest_teacher_txt,
+    init_db,
+    list_syllabus_files,
+    log_decision,
+)
 from app.engine import compute_weighted_score, evaluate_answer, select_next_item
 from app.llm_router import generate_with_fallback, get_router_status
 from app.schemas import (
@@ -46,16 +54,29 @@ async def upload_txt(
     if not content.strip():
         raise HTTPException(status_code=400, detail="Uploaded .txt file is empty.")
 
-    chunk_count = ingest_teacher_txt(file.filename, content, topic=topic)
+    res = ingest_teacher_txt(file.filename, content, topic=topic)
     log_decision(
         student_id="teacher",
         step="teacher_upload_txt",
-        rule_or_model="deterministic_txt_ingestor",
-        input_summary=f"filename={file.filename}, chars={len(content)}",
-        output_summary=f"indexed {chunk_count} chunks",
-        route="local",
+        rule_or_model=res["route"],
+        input_summary=f"filename={res['filename']}, chars={len(content)}",
+        output_summary=f"chunks={res['chunks_created']}, questions={res['questions_created']}",
+        route=res["route"],
+        latency_ms=res["latency_ms"],
     )
-    return {"status": "uploaded", "filename": file.filename, "chunks_created": chunk_count}
+    return {
+        "status": "uploaded",
+        "filename": res["filename"],
+        "topic": res["topic"],
+        "chunks_created": res["chunks_created"],
+        "questions_created": res["questions_created"],
+        "route": res["route"],
+    }
+
+
+@app.get("/api/syllabi")
+def get_syllabi():
+    return {"syllabi": list_syllabus_files()}
 
 
 @app.get("/api/students")
@@ -68,6 +89,23 @@ def list_students():
 
 @app.post("/api/session/start")
 def start_session(req: SessionStartRequest):
+    syllabus_file = req.syllabus_file or DEFAULT_SYLLABUS
+    try:
+        gen_info = ensure_syllabus_questions(syllabus_file)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    if gen_info.get("generated"):
+        log_decision(
+            student_id="system",
+            step="auto_generate_questions",
+            rule_or_model=gen_info["route"],
+            input_summary=f"syllabus_file={syllabus_file}",
+            output_summary=f"questions={gen_info['question_count']}",
+            route=gen_info["route"],
+            latency_ms=gen_info["latency_ms"],
+        )
+
     conn = get_conn()
     student = conn.execute("SELECT id FROM students WHERE id = ?", (req.student_id,)).fetchone()
     if not student:
@@ -77,14 +115,15 @@ def start_session(req: SessionStartRequest):
     conn.execute("UPDATE students SET language = ? WHERE id = ?", (req.language, req.student_id))
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO sessions (student_id, phase, language) VALUES (?, ?, ?)",
-        (req.student_id, req.phase, req.language),
+        "INSERT INTO sessions (student_id, syllabus_file, phase, language) VALUES (?, ?, ?, ?)",
+        (req.student_id, syllabus_file, req.phase, req.language),
     )
     session_id = cur.lastrowid
 
     questions = conn.execute(
-        "SELECT id, concept_id, tier, weight, text_en, text_hi, options_json FROM questions WHERE phase = ?",
-        (req.phase,),
+        "SELECT id, concept_id, tier, weight, text_en, text_hi, options_json FROM questions "
+        "WHERE phase = ? AND syllabus_file = ? ORDER BY id ASC",
+        (req.phase, syllabus_file),
     ).fetchall()
     conn.commit()
     conn.close()
@@ -99,7 +138,13 @@ def start_session(req: SessionStartRequest):
         }
         for q in questions
     ]
-    return {"session_id": session_id, "student_id": req.student_id, "phase": req.phase, "questions": formatted_qs}
+    return {
+        "session_id": session_id,
+        "student_id": req.student_id,
+        "syllabus_file": syllabus_file,
+        "phase": req.phase,
+        "questions": formatted_qs,
+    }
 
 
 @app.post("/api/answer")
@@ -115,8 +160,8 @@ def submit_answer(req: AnswerRequest):
     cur = conn.cursor()
     cur.execute(
         """
-        INSERT INTO responses (session_id, question_id, chosen_option, correct, misconception_id, error_type, hints_used)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO responses (session_id, question_id, chosen_option, correct, misconception_id, error_type, hints_used, is_adaptive)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             req.session_id,
@@ -126,26 +171,37 @@ def submit_answer(req: AnswerRequest):
             diag["misconception_id"],
             diag["error_type"],
             req.hints_used,
+            1 if req.is_adaptive else 0,
         ),
     )
+    conn.commit()
+
+    answered_rows = cur.execute(
+        "SELECT DISTINCT question_id FROM responses WHERE session_id = ?",
+        (req.session_id,),
+    ).fetchall()
+    answered_ids = [int(r["question_id"]) for r in answered_rows]
     score = compute_weighted_score(req.session_id)
     cur.execute("UPDATE sessions SET score = ? WHERE id = ?", (score, req.session_id))
     conn.commit()
     conn.close()
 
+    syllabus_file = session["syllabus_file"] or DEFAULT_SYLLABUS
     next_item = select_next_item(
         score=score,
         misconception_id=diag["misconception_id"],
         error_type=diag["error_type"],
         hints_used=req.hints_used,
         language=session["language"],
+        syllabus_file=syllabus_file,
+        exclude_question_ids=answered_ids,
     )
 
     log_decision(
         student_id=session["student_id"],
         step="diagnose_and_adapt",
         rule_or_model=f"deterministic_diag + {next_item['rule']}",
-        input_summary=f"q={req.question_id}, opt={req.chosen_option_index}, score={score}",
+        input_summary=f"file={syllabus_file}, q={req.question_id}, opt={req.chosen_option_index}, score={score}",
         output_summary=f"err={diag['error_type']}, misc={diag['misconception_id']}, tier={next_item['tier']}",
         route="local",
     )
@@ -159,12 +215,18 @@ def submit_answer(req: AnswerRequest):
 
 @app.post("/api/tutor/explain")
 def tutor_explain(req: TutorExplainRequest):
-    res = build_tutor_explanation(req.student_id, req.misconception_id, req.language)
+    res = build_tutor_explanation(
+        req.student_id,
+        req.misconception_id,
+        req.language,
+        question_id=req.question_id,
+        syllabus_file=req.syllabus_file,
+    )
     log_decision(
         student_id=req.student_id,
         step="tutor_explain",
         rule_or_model=res["route"],
-        input_summary=f"misc={req.misconception_id}, lang={req.language}",
+        input_summary=f"misc={req.misconception_id}, lang={req.language}, q={req.question_id}",
         output_summary=f"citation={res['citation']}, cached={res['cache_hit']}",
         route=res["route"],
         latency_ms=res["latency_ms"],
@@ -180,6 +242,10 @@ def get_next(student_id: str, session_id: int):
         "SELECT * FROM responses WHERE session_id = ? ORDER BY id DESC LIMIT 1",
         (session_id,),
     ).fetchone()
+    answered_rows = conn.execute(
+        "SELECT DISTINCT question_id FROM responses WHERE session_id = ?",
+        (session_id,),
+    ).fetchall()
     conn.close()
 
     if not session:
@@ -189,27 +255,48 @@ def get_next(student_id: str, session_id: int):
     misc_id = last_resp["misconception_id"] if last_resp else None
     err_type = last_resp["error_type"] if last_resp else "NONE"
     hints_used = int(last_resp["hints_used"]) if last_resp else 0
+    syllabus_file = session["syllabus_file"] or DEFAULT_SYLLABUS
+    answered_ids = [int(r["question_id"]) for r in answered_rows]
 
-    return select_next_item(score, misc_id, err_type, hints_used, session["language"])
+    return select_next_item(
+        score,
+        misc_id,
+        err_type,
+        hints_used,
+        session["language"],
+        syllabus_file=syllabus_file,
+        exclude_question_ids=answered_ids,
+    )
 
 
 @app.get("/api/result/{student_id}")
-def student_result(student_id: str):
+def student_result(student_id: str, syllabus_file: Optional[str] = None):
     conn = get_conn()
-    pre = conn.execute(
-        "SELECT score FROM sessions WHERE student_id = ? AND phase = 'pre' ORDER BY id DESC LIMIT 1",
-        (student_id,),
-    ).fetchone()
-    post = conn.execute(
-        "SELECT score FROM sessions WHERE student_id = ? AND phase = 'post' ORDER BY id DESC LIMIT 1",
-        (student_id,),
-    ).fetchone()
+    if syllabus_file:
+        pre = conn.execute(
+            "SELECT score FROM sessions WHERE student_id = ? AND phase = 'pre' AND syllabus_file = ? ORDER BY id DESC LIMIT 1",
+            (student_id, syllabus_file),
+        ).fetchone()
+        post = conn.execute(
+            "SELECT score FROM sessions WHERE student_id = ? AND phase = 'post' AND syllabus_file = ? ORDER BY id DESC LIMIT 1",
+            (student_id, syllabus_file),
+        ).fetchone()
+    else:
+        pre = conn.execute(
+            "SELECT score FROM sessions WHERE student_id = ? AND phase = 'pre' ORDER BY id DESC LIMIT 1",
+            (student_id,),
+        ).fetchone()
+        post = conn.execute(
+            "SELECT score FROM sessions WHERE student_id = ? AND phase = 'post' ORDER BY id DESC LIMIT 1",
+            (student_id,),
+        ).fetchone()
     conn.close()
 
     pre_score = float(pre["score"]) if pre and pre["score"] is not None else 0.0
     post_score = float(post["score"]) if post and post["score"] is not None else pre_score
     return {
         "student_id": student_id,
+        "syllabus_file": syllabus_file,
         "pre_score": pre_score,
         "post_score": post_score,
         "delta": round(post_score - pre_score, 1),

@@ -34,7 +34,7 @@ def get_router_status(force_check: bool = False) -> dict:
     online = False
     if GROQ_API_KEY:
         try:
-            client = Groq(api_key=GROQ_API_KEY, timeout=2.5)
+            client = Groq(api_key=GROQ_API_KEY, timeout=2.5, max_retries=0)
             resp = client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=[{"role": "user", "content": "ping"}],
@@ -78,17 +78,23 @@ def _offline_guidance_fallback(system_prompt: str) -> str:
     )
 
 
-def generate_with_fallback(system_prompt: str, user_prompt: str) -> Tuple[str, str, int]:
+def generate_with_fallback(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 220,
+    groq_timeout: float = 5.0,
+    json_mode: bool = False,
+) -> Tuple[str, str, int]:
     """
     Returns (response_text, route_label, latency_ms).
-    Tries Groq with a 2.5s timeout first; falls back to local Ollama and never raises 500 on failure.
+    Tries Groq first; falls back to local Ollama and never raises 500 on failure.
     """
     start = time.monotonic()
     status = get_router_status()
 
     if status["online"] and GROQ_API_KEY:
         try:
-            client = Groq(api_key=GROQ_API_KEY, timeout=2.5)
+            client = Groq(api_key=GROQ_API_KEY, timeout=groq_timeout, max_retries=0)
             completion = client.chat.completions.create(
                 model=GROQ_MODEL,
                 messages=[
@@ -96,7 +102,7 @@ def generate_with_fallback(system_prompt: str, user_prompt: str) -> Tuple[str, s
                     {"role": "user", "content": user_prompt},
                 ],
                 temperature=0.2,
-                max_tokens=220,
+                max_tokens=max_tokens,
             )
             content = (completion.choices[0].message.content or "").strip()
             if content:
@@ -114,7 +120,13 @@ def generate_with_fallback(system_prompt: str, user_prompt: str) -> Tuple[str, s
                 {"role": "user", "content": user_prompt},
             ],
             "stream": False,
+            "options": {
+                "temperature": 0.2,
+                "num_predict": max_tokens,
+            },
         }
+        if json_mode:
+            payload["format"] = "json"
         with httpx.Client(timeout=OLLAMA_TIMEOUT_SECONDS) as http_client:
             resp = http_client.post(f"{OLLAMA_BASE_URL}/api/chat", json=payload)
             resp.raise_for_status()

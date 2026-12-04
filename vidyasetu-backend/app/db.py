@@ -3,14 +3,32 @@ import sqlite3
 from pathlib import Path
 from typing import Optional
 
-DB_PATH = Path("data/vidyaloop.db")
-SYLLABUS_DIR = Path("data/syllabus")
+BASE_DIR = Path(__file__).resolve().parent.parent
+DB_PATH = BASE_DIR / "data" / "vidyaloop.db"
+SYLLABUS_DIR = BASE_DIR / "data" / "syllabus"
+DEFAULT_SYLLABUS = "default_fractions"
+MISC_TAGS = ["M1", "M2", "M3", "M4"]
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def _ensure_column(cur: sqlite3.Cursor, table: str, column: str, definition: str) -> None:
+    cols = {row["name"] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in cols:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _split_paragraphs(content: str) -> list[str]:
+    paragraphs = [p.strip() for p in content.split("\n\n") if len(p.strip()) >= 20]
+    if not paragraphs:
+        paragraphs = [line.strip() for line in content.splitlines() if len(line.strip()) >= 20]
+    if not paragraphs and content.strip():
+        paragraphs = [content.strip()]
+    return paragraphs
 
 
 def init_db() -> None:
@@ -28,8 +46,19 @@ def init_db() -> None:
             language TEXT NOT NULL DEFAULT 'en'
         );
 
+        CREATE TABLE IF NOT EXISTS syllabus_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            filename TEXT UNIQUE NOT NULL,
+            topic TEXT NOT NULL,
+            chunk_count INTEGER NOT NULL DEFAULT 0,
+            question_count INTEGER NOT NULL DEFAULT 0,
+            route TEXT NOT NULL DEFAULT 'seed',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE TABLE IF NOT EXISTS questions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            syllabus_file TEXT NOT NULL DEFAULT 'default_fractions',
             phase TEXT NOT NULL,
             concept_id TEXT NOT NULL,
             tier TEXT NOT NULL,
@@ -42,6 +71,7 @@ def init_db() -> None:
 
         CREATE TABLE IF NOT EXISTS chunks (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            syllabus_file TEXT NOT NULL DEFAULT 'default_fractions',
             concept_id TEXT NOT NULL,
             misconception_tag TEXT NOT NULL,
             text_en TEXT NOT NULL,
@@ -54,6 +84,7 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             student_id TEXT NOT NULL,
+            syllabus_file TEXT NOT NULL DEFAULT 'default_fractions',
             phase TEXT NOT NULL,
             language TEXT NOT NULL,
             score REAL,
@@ -69,6 +100,7 @@ def init_db() -> None:
             misconception_id TEXT,
             error_type TEXT NOT NULL,
             hints_used INTEGER NOT NULL DEFAULT 0,
+            is_adaptive INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -112,6 +144,12 @@ def init_db() -> None:
             grounding_source TEXT NOT NULL
         );
     """)
+
+    # Safe migrations for pre-existing vidyaloop.db files
+    _ensure_column(cur, "questions", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
+    _ensure_column(cur, "chunks", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
+    _ensure_column(cur, "sessions", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
+    _ensure_column(cur, "responses", "is_adaptive", "INTEGER NOT NULL DEFAULT 0")
 
     if cur.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0:
         cur.execute(
@@ -292,50 +330,209 @@ def init_db() -> None:
             seed_questions,
         )
 
+    # Keep built-in default_fractions chunks active and registered
+    cur.execute("UPDATE chunks SET enabled = 1 WHERE syllabus_file = ?", (DEFAULT_SYLLABUS,))
+    default_chunks = cur.execute(
+        "SELECT COUNT(*) FROM chunks WHERE syllabus_file = ?", (DEFAULT_SYLLABUS,)
+    ).fetchone()[0]
+    default_qs = cur.execute(
+        "SELECT COUNT(*) FROM questions WHERE syllabus_file = ?", (DEFAULT_SYLLABUS,)
+    ).fetchone()[0]
+    cur.execute(
+        """
+        INSERT OR IGNORE INTO syllabus_files (filename, topic, chunk_count, question_count, route)
+        VALUES (?, ?, ?, ?, 'seed')
+        """,
+        (DEFAULT_SYLLABUS, "Class 6 Mathematics - Fractions (Built-in)", default_chunks, default_qs),
+    )
+
+    # Register any pre-existing .txt files in SYLLABUS_DIR so students/teachers can see them
+    for txt_path in sorted(SYLLABUS_DIR.glob("*.txt")):
+        fname = txt_path.name
+        exists = cur.execute("SELECT id FROM syllabus_files WHERE filename = ?", (fname,)).fetchone()
+        if not exists:
+            try:
+                content = txt_path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                content = txt_path.read_text(encoding="latin-1")
+            if content.strip():
+                c_count = _index_chunks_for_file(cur, fname, content)
+                first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), fname)
+                inferred_topic = first_line[:80] if len(first_line) <= 80 else fname
+                cur.execute(
+                    """
+                    INSERT INTO syllabus_files (filename, topic, chunk_count, question_count, route)
+                    VALUES (?, ?, ?, 0, 'pending_gen')
+                    """,
+                    (fname, inferred_topic, c_count),
+                )
+
     conn.commit()
     conn.close()
 
 
-def ingest_teacher_txt(filename: str, content: str, topic: Optional[str] = None) -> int:
-    saved_path = SYLLABUS_DIR / filename
-    saved_path.write_text(content, encoding="utf-8")
-
-    paragraphs = [p.strip() for p in content.split("\n\n") if len(p.strip()) >= 20]
-    if not paragraphs:
-        paragraphs = [line.strip() for line in content.splitlines() if len(line.strip()) >= 20]
-    if not paragraphs and content.strip():
-        paragraphs = [content.strip()]
-
-    conn = get_conn()
-    cur = conn.cursor()
-    cur.execute("UPDATE chunks SET enabled = 0")
-
+def _index_chunks_for_file(cur: sqlite3.Cursor, safe_name: str, content: str) -> int:
+    cur.execute("DELETE FROM chunks WHERE syllabus_file = ?", (safe_name,))
+    paragraphs = _split_paragraphs(content)
     inserted = 0
     for idx, para in enumerate(paragraphs[:20], start=1):
+        misc_tag = MISC_TAGS[(idx - 1) % len(MISC_TAGS)]
         cur.execute(
             """
-            INSERT INTO chunks (concept_id, misconception_tag, text_en, text_hi, source_label, page, enabled)
-            VALUES (?, ?, ?, ?, ?, ?, 1)
+            INSERT INTO chunks (syllabus_file, concept_id, misconception_tag, text_en, text_hi, source_label, page, enabled)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1)
             """,
             (
+                safe_name,
                 "uploaded_syllabus",
-                "M1",
+                misc_tag,
                 para[:1200],
                 para[:1200],
-                f"Uploaded TXT: {filename}",
+                f"Uploaded TXT: {safe_name}",
                 idx,
             ),
         )
         inserted += 1
+    return inserted
 
-    if topic:
-        cur.execute("UPDATE settings SET active_topic = ?, grounding_source = ? WHERE id = 1", (topic, filename))
-    else:
-        cur.execute("UPDATE settings SET grounding_source = ? WHERE id = 1", (filename,))
+
+def _save_questions_for_file(cur: sqlite3.Cursor, safe_name: str, generated: list[dict]) -> int:
+    cur.execute("DELETE FROM questions WHERE syllabus_file = ?", (safe_name,))
+    for q in generated:
+        cur.execute(
+            """
+            INSERT INTO questions (syllabus_file, phase, concept_id, tier, weight, text_en, text_hi, options_json, correct_index)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                safe_name,
+                q["phase"],
+                q["concept_id"],
+                q["tier"],
+                q["weight"],
+                q["text_en"],
+                q["text_hi"],
+                q["options_json"],
+                q["correct_index"],
+            ),
+        )
+    return len(generated)
+
+
+def ingest_teacher_txt(filename: str, content: str, topic: Optional[str] = None) -> dict:
+    from app.question_gen import generate_questions_from_text
+
+    safe_name = Path(filename).name
+    saved_path = SYLLABUS_DIR / safe_name
+    saved_path.write_text(content, encoding="utf-8")
+
+    first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), safe_name)
+    effective_topic = (topic or "").strip() or (first_line[:80] if len(first_line) <= 80 else safe_name)
+
+    generated_qs, route, latency_ms = generate_questions_from_text(safe_name, effective_topic, content)
+
+    conn = get_conn()
+    cur = conn.cursor()
+    chunk_count = _index_chunks_for_file(cur, safe_name, content)
+    question_count = _save_questions_for_file(cur, safe_name, generated_qs)
+
+    cur.execute(
+        """
+        INSERT INTO syllabus_files (filename, topic, chunk_count, question_count, route, created_at)
+        VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ON CONFLICT(filename) DO UPDATE SET
+            topic = excluded.topic,
+            chunk_count = excluded.chunk_count,
+            question_count = excluded.question_count,
+            route = excluded.route,
+            created_at = CURRENT_TIMESTAMP
+        """,
+        (safe_name, effective_topic, chunk_count, question_count, route),
+    )
+    cur.execute("UPDATE settings SET active_topic = ?, grounding_source = ? WHERE id = 1", (effective_topic, safe_name))
 
     conn.commit()
     conn.close()
-    return inserted
+    return {
+        "filename": safe_name,
+        "topic": effective_topic,
+        "chunks_created": chunk_count,
+        "questions_created": question_count,
+        "route": route,
+        "latency_ms": latency_ms,
+    }
+
+
+def ensure_syllabus_questions(filename: str) -> dict:
+    from app.question_gen import generate_questions_from_text
+
+    safe_name = Path(filename).name if filename != DEFAULT_SYLLABUS else DEFAULT_SYLLABUS
+    conn = get_conn()
+    cur = conn.cursor()
+    q_count = cur.execute(
+        "SELECT COUNT(*) FROM questions WHERE syllabus_file = ?", (safe_name,)
+    ).fetchone()[0]
+    if q_count > 0:
+        conn.close()
+        return {"question_count": q_count, "generated": False, "route": "existing", "latency_ms": 0}
+
+    row = cur.execute("SELECT topic FROM syllabus_files WHERE filename = ?", (safe_name,)).fetchone()
+    conn.close()
+
+    txt_path = SYLLABUS_DIR / safe_name
+    if not txt_path.exists():
+        raise FileNotFoundError(f"Syllabus file '{safe_name}' not found.")
+
+    try:
+        content = txt_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        content = txt_path.read_text(encoding="latin-1")
+
+    topic = row["topic"] if row else safe_name
+    generated_qs, route, latency_ms = generate_questions_from_text(safe_name, topic, content)
+
+    conn = get_conn()
+    cur = conn.cursor()
+    chunk_count = cur.execute(
+        "SELECT COUNT(*) FROM chunks WHERE syllabus_file = ? AND enabled = 1", (safe_name,)
+    ).fetchone()[0]
+    if chunk_count == 0:
+        chunk_count = _index_chunks_for_file(cur, safe_name, content)
+    question_count = _save_questions_for_file(cur, safe_name, generated_qs)
+    cur.execute(
+        """
+        INSERT INTO syllabus_files (filename, topic, chunk_count, question_count, route)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(filename) DO UPDATE SET
+            chunk_count = excluded.chunk_count,
+            question_count = excluded.question_count,
+            route = excluded.route
+        """,
+        (safe_name, topic, chunk_count, question_count, route),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "question_count": question_count,
+        "generated": True,
+        "route": route,
+        "latency_ms": latency_ms,
+    }
+
+
+def list_syllabus_files() -> list[dict]:
+    conn = get_conn()
+    rows = conn.execute(
+        """
+        SELECT id, filename, topic, chunk_count, question_count, route, created_at
+        FROM syllabus_files
+        ORDER BY CASE WHEN filename = ? THEN 1 ELSE 0 END ASC, id DESC
+        """,
+        (DEFAULT_SYLLABUS,),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
 
 
 def log_decision(

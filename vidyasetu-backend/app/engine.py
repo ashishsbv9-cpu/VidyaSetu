@@ -25,6 +25,30 @@ WHY_MESSAGES = {
 }
 
 
+GENERAL_WHY_MESSAGES = {
+    "M1": {
+        "en": "Let's revisit this core concept from the reading with a focused check.",
+        "hi": "आइए पाठ की इस मुख्य अवधारणा को एक सरल प्रश्न से फिर समझें।",
+    },
+    "M2": {
+        "en": "Let's compare the key details in the text step by step.",
+        "hi": "आइए पाठ के मुख्य तथ्यों की तुलना चरण-दर-चरण करें।",
+    },
+    "M3": {
+        "en": "Let's review the full idea carefully without skipping details.",
+        "hi": "आइए बिना कोई विवरण छोड़े पूरी बात ध्यान से समझें।",
+    },
+    "M4": {
+        "en": "Let's practice applying this concept one step at a time.",
+        "hi": "आइए इस अवधारणा को एक-एक कदम करके अभ्यास करें।",
+    },
+    "M5": {
+        "en": "Close! Let's double-check the detail carefully with another item.",
+        "hi": "लगभग सही! आइए एक और प्रश्न से विवरण को ध्यान से जांचें।",
+    },
+}
+
+
 def evaluate_answer(question_row: dict, chosen_index: int) -> dict:
     options = json.loads(question_row["options_json"])
     selected = options[chosen_index]
@@ -54,10 +78,20 @@ def compute_weighted_score(session_id: int) -> float:
         SELECT r.correct, q.weight
         FROM responses r
         JOIN questions q ON r.question_id = q.id
-        WHERE r.session_id = ?
+        WHERE r.session_id = ? AND r.is_adaptive = 0
         """,
         (session_id,),
     ).fetchall()
+    if not rows:
+        rows = cur.execute(
+            """
+            SELECT r.correct, q.weight
+            FROM responses r
+            JOIN questions q ON r.question_id = q.id
+            WHERE r.session_id = ?
+            """,
+            (session_id,),
+        ).fetchall()
     conn.close()
 
     total_weight = sum(int(r["weight"]) for r in rows)
@@ -73,23 +107,25 @@ def select_next_item(
     error_type: str,
     hints_used: int,
     language: str,
+    syllabus_file: str = "default_fractions",
+    exclude_question_ids: list[int] | None = None,
 ) -> dict:
-    conn = get_conn()
-    cur = conn.cursor()
+    lang = "hi" if language == "hi" else "en"
+    msg_bank = WHY_MESSAGES if syllabus_file == "default_fractions" else GENERAL_WHY_MESSAGES
 
     if error_type == "CALCULATION_SLIP":
         tier = "Medium"
-        why = WHY_MESSAGES["M5"][language]
+        why = msg_bank["M5"][lang]
         rule = "RULE_CALCULATION_SLIP_CHECKLIST"
-    elif misconception_id and misconception_id in WHY_MESSAGES and score < 80:
+    elif misconception_id and misconception_id in msg_bank and score < 80:
         tier = "Easy" if score < 60 else "Medium"
-        why = WHY_MESSAGES[misconception_id][language]
+        why = msg_bank[misconception_id][lang]
         rule = f"RULE_MISCONCEPTION_{misconception_id}"
     elif score < 60:
         tier = "Easy"
         why = (
             "Let's take a smaller step first."
-            if language == "en"
+            if lang == "en"
             else "आइए पहले एक छोटा और आसान कदम लें।"
         )
         rule = "RULE_SCORE_LT_60"
@@ -97,25 +133,54 @@ def select_next_item(
         tier = "Medium"
         why = (
             "Almost there. One more like this."
-            if language == "en"
+            if lang == "en"
             else "लगभग तैयार हैं। एक और ऐसा ही प्रश्न करें।"
         )
         rule = "RULE_SCORE_60_TO_79"
     else:
         tier = "Hard"
         why = (
-            "You've got this. Let's try a real-life problem."
-            if language == "en"
-            else "बहुत बढ़िया! आइए अब एक व्यावहारिक प्रश्न हल करें।"
+            "You've got this. Let's try a deeper check."
+            if lang == "en"
+            else "बहुत बढ़िया! आइए अब एक थोड़ा कठिन प्रश्न हल करें।"
         )
         rule = "RULE_SCORE_GTE_80"
 
-    q = cur.execute(
-        "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions WHERE tier = ? ORDER BY id ASC LIMIT 1",
-        (tier,),
-    ).fetchone()
+    conn = get_conn()
+    cur = conn.cursor()
+    excluded = [int(qid) for qid in (exclude_question_ids or [])]
+    q = None
+
+    if excluded:
+        placeholders = ",".join("?" for _ in excluded)
+        q = cur.execute(
+            f"SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            f"WHERE syllabus_file = ? AND tier = ? AND id NOT IN ({placeholders}) ORDER BY id ASC LIMIT 1",
+            (syllabus_file, tier, *excluded),
+        ).fetchone()
+        if not q:
+            q = cur.execute(
+                f"SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+                f"WHERE syllabus_file = ? AND id NOT IN ({placeholders}) ORDER BY id ASC LIMIT 1",
+                (syllabus_file, *excluded),
+            ).fetchone()
+
     if not q:
-        q = cur.execute("SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions ORDER BY id ASC LIMIT 1").fetchone()
+        q = cur.execute(
+            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            "WHERE syllabus_file = ? AND tier = ? ORDER BY id ASC LIMIT 1",
+            (syllabus_file, tier),
+        ).fetchone()
+    if not q:
+        q = cur.execute(
+            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            "WHERE syllabus_file = ? ORDER BY id ASC LIMIT 1",
+            (syllabus_file,),
+        ).fetchone()
+    if not q:
+        q = cur.execute(
+            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions ORDER BY id ASC LIMIT 1"
+        ).fetchone()
     conn.close()
 
     return {
@@ -127,7 +192,7 @@ def select_next_item(
             "id": q["id"],
             "concept_id": q["concept_id"],
             "tier": q["tier"],
-            "prompt": q["text_hi"] if language == "hi" else q["text_en"],
+            "prompt": q["text_hi"] if lang == "hi" else q["text_en"],
             "options": [opt["label"] for opt in json.loads(q["options_json"])],
         },
     }

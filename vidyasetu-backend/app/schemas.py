@@ -6,6 +6,7 @@ class SessionStartRequest(BaseModel):
     student_id: str
     phase: Literal["pre", "post"]
     language: Literal["en", "hi"] = "en"
+    syllabus_file: Optional[str] = None
 
 
 class AnswerRequest(BaseModel):
@@ -13,6 +14,7 @@ class AnswerRequest(BaseModel):
     question_id: int
     chosen_option_index: int = Field(ge=0, le=3)
     hints_used: int = Field(default=0, ge=0)
+    is_adaptive: bool = False
 
 
 class TutorExplainRequest(BaseModel):
@@ -20,6 +22,7 @@ class TutorExplainRequest(BaseModel):
     question_id: Optional[int] = None
     misconception_id: str
     language: Literal["en", "hi"] = "en"
+    syllabus_file: Optional[str] = None
 
 
 class WorksheetDraftRequest(BaseModel):

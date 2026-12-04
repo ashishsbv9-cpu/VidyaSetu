@@ -1,10 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import type { AuditDecision, Language, TeacherSummary } from "../types";
+import type {
+  AuditDecision,
+  Language,
+  SyllabusFile,
+  TeacherSummary,
+} from "../types";
 
 export function TeacherPage() {
   const [summary, setSummary] = useState<TeacherSummary | null>(null);
   const [audit, setAudit] = useState<AuditDecision[]>([]);
+  const [syllabi, setSyllabi] = useState<SyllabusFile[]>([]);
   const [txtFile, setTxtFile] = useState<File | null>(null);
   const [topic, setTopic] = useState("Class 6 Mathematics - Fractions");
   const [wsLang, setWsLang] = useState<Language>("en");
@@ -12,15 +18,18 @@ export function TeacherPage() {
   const [editedText, setEditedText] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [loading, setLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadData = async () => {
     try {
-      const [sumData, auditData] = await Promise.all([
+      const [sumData, auditData, syllabiData] = await Promise.all([
         api.getTeacherSummary(),
         api.getAudit(),
+        api.getSyllabi(),
       ]);
       setSummary(sumData);
       setAudit(auditData.decisions);
+      setSyllabi(syllabiData.syllabi);
     } catch (e: unknown) {
       setStatusMsg(
         e instanceof Error ? e.message : "Failed to load teacher data"
@@ -40,9 +49,12 @@ export function TeacherPage() {
     try {
       const res = await api.uploadTxt(txtFile, topic);
       setStatusMsg(
-        `Uploaded "${res.filename}" (${res.chunks_created} grounding chunks indexed).`
+        `Uploaded "${res.filename}" (${res.chunks_created} chunks indexed, ${res.questions_created} questions generated via ${res.route}).`
       );
       setTxtFile(null);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
       await loadData();
     } catch (err: unknown) {
       setStatusMsg(err instanceof Error ? err.message : "Upload failed");
@@ -91,8 +103,8 @@ export function TeacherPage() {
         <div>
           <h1 style={{ margin: "0 0 4px" }}>Teacher Control & Insights</h1>
           <p className="muted" style={{ margin: 0 }}>
-            Upload syllabus `.txt`, inspect class misconceptions, and approve AI
-            outputs.
+            Upload syllabus `.txt` to auto-generate student questions, inspect
+            class misconceptions, and approve AI outputs.
           </p>
         </div>
         <button onClick={loadData} className="btn">
@@ -105,15 +117,20 @@ export function TeacherPage() {
       {/* Upload & Worksheet Generator */}
       <div className="grid-2">
         <form onSubmit={handleUpload} className="card stack">
-          <h3 style={{ margin: 0 }}>1. Grounding Syllabus (.txt)</h3>
+          <h3 style={{ margin: 0 }}>1. Upload Syllabus (.txt)</h3>
+          <p className="muted" style={{ margin: 0 }}>
+            Uploading a `.txt` file indexes its sections and generates pre/post
+            questions that students can select by filename.
+          </p>
           <input
             type="text"
             value={topic}
             onChange={(e) => setTopic(e.target.value)}
             className="input"
-            placeholder="Active topic"
+            placeholder="Active topic (optional)"
           />
           <input
+            ref={fileInputRef}
             type="file"
             accept=".txt"
             onChange={(e) => setTxtFile(e.target.files?.[0] || null)}
@@ -123,7 +140,7 @@ export function TeacherPage() {
             disabled={!txtFile || loading}
             className="btn btn-primary"
           >
-            Upload & Index .txt
+            {loading ? "Indexing & Generating Questions..." : "Upload & Generate Questions"}
           </button>
         </form>
 
@@ -151,6 +168,47 @@ export function TeacherPage() {
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Uploaded Syllabus Files Available to Students */}
+      <div className="card stack">
+        <h3 style={{ margin: 0 }}>Uploaded Syllabus Files (Selectable by Students)</h3>
+        {syllabi.length === 0 ? (
+          <p className="muted" style={{ margin: 0 }}>
+            No syllabus files registered yet.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Filename</th>
+                  <th>Topic</th>
+                  <th>Chunks</th>
+                  <th>Questions</th>
+                  <th>Generation Route</th>
+                </tr>
+              </thead>
+              <tbody>
+                {syllabi.map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <strong>{item.filename}</strong>
+                    </td>
+                    <td>{item.topic}</td>
+                    <td>{item.chunk_count}</td>
+                    <td>
+                      {item.question_count > 0
+                        ? `${item.question_count} ready`
+                        : "Auto-generates on start"}
+                    </td>
+                    <td style={{ color: "var(--primary)" }}>{item.route}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Summary & Deltas */}

@@ -6,11 +6,14 @@ import type {
   Question,
   Student,
   StudentResult,
+  SyllabusFile,
   TutorResponse,
 } from "../types";
 
 export function StudentPage() {
   const [students, setStudents] = useState<Student[]>([]);
+  const [syllabi, setSyllabi] = useState<SyllabusFile[]>([]);
+  const [selectedFile, setSelectedFile] = useState<string>("");
   const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
   const [language, setLanguage] = useState<Language>("en");
 
@@ -18,6 +21,8 @@ export function StudentPage() {
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [qIndex, setQIndex] = useState(0);
+  const [adaptiveQuestion, setAdaptiveQuestion] = useState<Question | null>(null);
+  const [adaptiveWhy, setAdaptiveWhy] = useState<string>("");
 
   const [lastAnswer, setLastAnswer] = useState<AnswerResponse | null>(null);
   const [tutor, setTutor] = useState<TutorResponse | null>(null);
@@ -25,28 +30,53 @@ export function StudentPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  const loadLobby = async () => {
+    try {
+      const [studRes, sylRes] = await Promise.all([
+        api.getStudents(),
+        api.getSyllabi(),
+      ]);
+      setStudents(studRes.students);
+      setSyllabi(sylRes.syllabi);
+      setSelectedFile((prev) => {
+        if (prev && sylRes.syllabi.some((s) => s.filename === prev)) {
+          return prev;
+        }
+        return sylRes.syllabi[0]?.filename || "";
+      });
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to load student setup");
+    }
+  };
+
   useEffect(() => {
-    api
-      .getStudents()
-      .then((res) => setStudents(res.students))
-      .catch((e) => setError(e.message));
+    loadLobby();
   }, []);
 
   const startPhase = async (
     student: Student,
     targetPhase: "pre" | "post",
-    lang: Language
+    lang: Language,
+    syllabusFilename: string
   ) => {
     setLoading(true);
     setError("");
     setLastAnswer(null);
     setTutor(null);
     try {
-      const data = await api.startSession(student.id, targetPhase, lang);
+      const data = await api.startSession(
+        student.id,
+        targetPhase,
+        lang,
+        syllabusFilename || undefined
+      );
       setSessionId(data.session_id);
       setQuestions(data.questions);
       setQIndex(0);
       setPhase(targetPhase);
+      if (data.syllabus_file) {
+        setSelectedFile(data.syllabus_file);
+      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start session");
     } finally {
@@ -55,31 +85,39 @@ export function StudentPage() {
   };
 
   const handleSelectStudent = (s: Student) => {
+    if (!selectedFile) {
+      setError("Please select a teacher-uploaded .txt file first.");
+      return;
+    }
     setSelectedStudent(s);
     setLanguage(s.language);
     setResult(null);
-    startPhase(s, "pre", s.language);
+    startPhase(s, "pre", s.language, selectedFile);
   };
 
   const handleLanguageChange = (lang: Language) => {
     setLanguage(lang);
     if (selectedStudent && (phase === "pre" || phase === "post")) {
-      startPhase(selectedStudent, phase, lang);
+      startPhase(selectedStudent, phase, lang, selectedFile);
     }
   };
 
   const handleOptionClick = async (optionIdx: number) => {
-    if (!selectedStudent || sessionId === null) return;
-    const currentQ =
-      phase === "adaptive" && lastAnswer
-        ? lastAnswer.next_item.question
-        : questions[qIndex];
+    if (!selectedStudent || sessionId === null || lastAnswer !== null) return;
+    const isAdaptive = phase === "adaptive";
+    const currentQ = isAdaptive ? adaptiveQuestion : questions[qIndex];
     if (!currentQ) return;
 
     setLoading(true);
     setError("");
     try {
-      const ans = await api.submitAnswer(sessionId, currentQ.id, optionIdx, 0);
+      const ans = await api.submitAnswer(
+        sessionId,
+        currentQ.id,
+        optionIdx,
+        0,
+        isAdaptive
+      );
       setLastAnswer(ans);
 
       if (!ans.diagnosis.correct && ans.diagnosis.misconception_id) {
@@ -87,7 +125,8 @@ export function StudentPage() {
           selectedStudent.id,
           currentQ.id,
           ans.diagnosis.misconception_id,
-          language
+          language,
+          selectedFile || undefined
         );
         setTutor(exp);
       } else {
@@ -105,6 +144,10 @@ export function StudentPage() {
 
     if (phase === "pre") {
       if (lastAnswer && !lastAnswer.diagnosis.correct) {
+        setAdaptiveQuestion(lastAnswer.next_item.question);
+        setAdaptiveWhy(lastAnswer.next_item.why_this_question);
+        setLastAnswer(null);
+        setTutor(null);
         setPhase("adaptive");
         return;
       }
@@ -113,10 +156,19 @@ export function StudentPage() {
         setLastAnswer(null);
         setTutor(null);
       } else {
-        await startPhase(selectedStudent, "post", language);
+        await startPhase(selectedStudent, "post", language, selectedFile);
       }
     } else if (phase === "adaptive") {
-      await startPhase(selectedStudent, "post", language);
+      setAdaptiveQuestion(null);
+      setAdaptiveWhy("");
+      if (qIndex + 1 < questions.length) {
+        setQIndex(qIndex + 1);
+        setLastAnswer(null);
+        setTutor(null);
+        setPhase("pre");
+      } else {
+        await startPhase(selectedStudent, "post", language, selectedFile);
+      }
     } else if (phase === "post") {
       if (qIndex + 1 < questions.length) {
         setQIndex(qIndex + 1);
@@ -124,10 +176,16 @@ export function StudentPage() {
         setTutor(null);
       } else {
         setLoading(true);
+        setError("");
         try {
-          const finalRes = await api.getResult(selectedStudent.id);
+          const finalRes = await api.getResult(
+            selectedStudent.id,
+            selectedFile || undefined
+          );
           setResult(finalRes);
           setPhase("done");
+        } catch (e: unknown) {
+          setError(e instanceof Error ? e.message : "Failed to load results");
         } finally {
           setLoading(false);
         }
@@ -135,41 +193,101 @@ export function StudentPage() {
     }
   };
 
+  const handleExitSession = () => {
+    setSelectedStudent(null);
+    setAdaptiveQuestion(null);
+    setAdaptiveWhy("");
+    setLastAnswer(null);
+    setTutor(null);
+    setResult(null);
+    loadLobby();
+  };
+
   if (!selectedStudent) {
+    const chosenSyllabus = syllabi.find((s) => s.filename === selectedFile);
     return (
       <div className="container stack">
-        <div>
-          <h1 style={{ margin: "0 0 6px" }}>Select Student Session</h1>
-          <p className="muted" style={{ margin: 0 }}>
-            Choose a student profile to start the Class 6 Fractions adaptive loop.
-          </p>
+        <div className="row-between">
+          <div>
+            <h1 style={{ margin: "0 0 6px" }}>Select Study File & Student</h1>
+            <p className="muted" style={{ margin: 0 }}>
+              Choose the `.txt` file uploaded by your teacher, then pick your
+              student profile to start questions generated from it.
+            </p>
+          </div>
+          <button onClick={loadLobby} className="btn btn-sm">
+            Refresh Files
+          </button>
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}
 
-        <div className="grid-4">
-          {students.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => handleSelectStudent(s)}
-              className="student-card"
-            >
-              <span style={{ fontSize: "2.2rem" }}>{s.avatar}</span>
-              <strong>{s.display_name}</strong>
-              <span className="pill" style={{ textTransform: "uppercase" }}>
-                {s.language}
+        <div className="card stack" style={{ gap: "12px" }}>
+          <div className="row-between">
+            <strong style={{ fontSize: "0.95rem" }}>
+              1. Select Teacher Syllabus File (.txt)
+            </strong>
+            {chosenSyllabus && (
+              <span className="pill">
+                {chosenSyllabus.question_count > 0
+                  ? `${chosenSyllabus.question_count} questions ready`
+                  : "Questions generate on start"}
               </span>
-            </button>
-          ))}
+            )}
+          </div>
+
+          {syllabi.length === 0 ? (
+            <p className="muted" style={{ margin: 0 }}>
+              No syllabus files found yet. Ask your teacher to upload a `.txt`
+              file in Teacher View.
+            </p>
+          ) : (
+            <select
+              value={selectedFile}
+              onChange={(e) => setSelectedFile(e.target.value)}
+              className="select"
+            >
+              {syllabi.map((item) => (
+                <option key={item.id} value={item.filename}>
+                  {item.filename} — {item.topic} (
+                  {item.question_count > 0
+                    ? `${item.question_count} Qs`
+                    : "auto-generate"}
+                  )
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        <div className="stack" style={{ gap: "10px" }}>
+          <strong style={{ fontSize: "0.95rem" }}>
+            2. Select Student Profile
+          </strong>
+          <div className="grid-4">
+            {students.map((s) => (
+              <button
+                key={s.id}
+                onClick={() => handleSelectStudent(s)}
+                disabled={!selectedFile}
+                className="student-card"
+              >
+                <span style={{ fontSize: "2.2rem" }}>{s.avatar}</span>
+                <strong>{s.display_name}</strong>
+                <span className="pill" style={{ textTransform: "uppercase" }}>
+                  {s.language}
+                </span>
+              </button>
+            ))}
+          </div>
         </div>
       </div>
     );
   }
 
   const activeQuestion =
-    phase === "adaptive" && lastAnswer
-      ? lastAnswer.next_item.question
-      : questions[qIndex];
+    phase === "adaptive" ? adaptiveQuestion : questions[qIndex];
+  const activeSyllabus = syllabi.find((s) => s.filename === selectedFile);
 
   return (
     <div className="container stack">
@@ -181,8 +299,16 @@ export function StudentPage() {
             <strong>{selectedStudent.display_name}</strong>
             <div className="muted" style={{ textTransform: "uppercase" }}>
               Phase: {phase}
+              {phase !== "adaptive" && phase !== "done" && questions.length > 0
+                ? ` • Q ${qIndex + 1}/${questions.length}`
+                : ""}
             </div>
           </div>
+          {selectedFile && (
+            <span className="pill" title={activeSyllabus?.topic || selectedFile}>
+              File: {selectedFile}
+            </span>
+          )}
         </div>
 
         <div className="row">
@@ -198,7 +324,7 @@ export function StudentPage() {
           >
             हिंदी
           </button>
-          <button onClick={() => setSelectedStudent(null)} className="link-btn">
+          <button onClick={handleExitSession} className="link-btn">
             Exit Session
           </button>
         </div>
@@ -214,6 +340,7 @@ export function StudentPage() {
               ? "शाबाश! आपका अभ्यास पूरा हुआ"
               : "Great work! Topic Loop Completed"}
           </h2>
+          <div className="muted">Source File: {selectedFile}</div>
           <div className="grid-3">
             <div className="stat-box">
               <div className="muted">Pre-Test</div>
@@ -235,7 +362,9 @@ export function StudentPage() {
             </div>
           </div>
           <button
-            onClick={() => startPhase(selectedStudent, "pre", language)}
+            onClick={() =>
+              startPhase(selectedStudent, "pre", language, selectedFile)
+            }
             className="btn btn-primary btn-full"
           >
             Practice Again
@@ -244,13 +373,21 @@ export function StudentPage() {
       )}
 
       {/* Active Question Card */}
+      {phase !== "done" && loading && !activeQuestion && (
+        <div className="card">
+          <div style={{ color: "var(--primary)", fontSize: "0.9rem" }}>
+            Loading questions from {selectedFile}...
+          </div>
+        </div>
+      )}
+
       {phase !== "done" && activeQuestion && (
         <div className="card stack">
           <div className="row-between">
             <span className="badge-tier">Tier: {activeQuestion.tier}</span>
-            {phase === "adaptive" && lastAnswer && (
+            {phase === "adaptive" && adaptiveWhy && (
               <span className="badge-why">
-                Why this question? {lastAnswer.next_item.why_this_question}
+                Why this question? {adaptiveWhy}
               </span>
             )}
           </div>
@@ -263,7 +400,7 @@ export function StudentPage() {
             {activeQuestion.options.map((opt, idx) => (
               <button
                 key={idx}
-                disabled={loading}
+                disabled={loading || lastAnswer !== null}
                 onClick={() => handleOptionClick(idx)}
                 className="option-btn"
               >
