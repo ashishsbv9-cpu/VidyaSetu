@@ -5,3 +5,5 @@ groq
 httpx
 pydantic
 python-dotenv
+piper-tts
+edge-tts

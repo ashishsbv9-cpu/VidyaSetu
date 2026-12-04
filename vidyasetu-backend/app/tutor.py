@@ -633,8 +633,8 @@ def _translate_grounded_answer(english_answer: str, language: str) -> tuple[str,
             "(for example: barren land = ಬಂಜರು ಭೂಮಿ, waste land = ವ್ಯರ್ಥ ಭೂಮಿ, cultivation = ಕೃಷಿ / ಬೆಳೆ ಬೆಳೆಯಲು, "
             "land degradation = ಭೂ ಅವನತಿ ಅಥವಾ ಭೂ ಸವಕಳಿ, afforestation = ಅರಣ್ಯೀಕರಣ, thorny bushes = ಮುಳ್ಳಿನ ಪೊದೆಗಳು, "
             "sand dunes = ಮರಳು ದಿಬ್ಬಗಳು, arid areas = ಶುಷ್ಕ ಪ್ರದೇಶಗಳು, waste treatment = ತ್ಯಾಜ್ಯ ಸಂಸ್ಕರಣೆ). "
-            "Never phonetically transliterate ordinary English words like 'barren' as 'ಬರ್ನ್'. "
-            "Output ONLY the Kannada translation with no extra commentary."
+            "Never phonetically transliterate ordinary English words like 'barren' as 'ಬರ್ನ್', and never mix Devanagari or other scripts into the Kannada text. "
+            "Output ONLY the Kannada translation in pure Kannada script with no extra commentary."
         )
     else:
         sys_p = (
@@ -654,6 +654,63 @@ def _translate_grounded_answer(english_answer: str, language: str) -> tuple[str,
     )
 
 
+def _select_relevant_chunks(
+    safe_file: str,
+    query_text: str,
+    max_chars: int = 3200,
+    fallback_misc_id: str | None = None,
+) -> list[dict]:
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM chunks WHERE enabled = 1 AND syllabus_file = ? ORDER BY page ASC, id ASC",
+        (safe_file,),
+    ).fetchall()
+    conn.close()
+
+    selected_chunks: list[dict] = []
+    if rows:
+        query_tokens = _extract_ascii_tokens(query_text)
+        scored = []
+        for r in rows:
+            d = dict(r)
+            chunk_tokens = _extract_ascii_tokens(d["text_en"])
+            overlap = len(query_tokens & chunk_tokens) if query_tokens else 0
+            if fallback_misc_id and d.get("misconception_tag") == fallback_misc_id:
+                overlap += 2
+            scored.append((overlap, d))
+
+        max_overlap = max(s[0] for s in scored)
+        if max_overlap > 0:
+            scored.sort(key=lambda x: (-x[0], x[1]["page"]))
+        total_chars = 0
+        for _, d in scored:
+            if total_chars + len(d["text_en"]) > max_chars and selected_chunks:
+                break
+            selected_chunks.append(d)
+            total_chars += len(d["text_en"])
+        selected_chunks.sort(key=lambda c: c["page"])
+        return selected_chunks
+
+    txt_path = SYLLABUS_DIR / safe_file
+    if txt_path.exists():
+        try:
+            raw_text = txt_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raw_text = txt_path.read_text(encoding="latin-1")
+        return [
+            {
+                "id": None,
+                "text_en": raw_text.strip()[:max_chars],
+                "text_hi": raw_text.strip()[:max_chars],
+                "source_label": f"Uploaded TXT: {safe_file}",
+                "page": 1,
+                "concept_id": "uploaded_syllabus",
+            }
+        ]
+
+    return [get_grounded_chunk(fallback_misc_id or "M1", safe_file, query_text)]
+
+
 def answer_student_question(
     student_id: str,
     syllabus_file: str,
@@ -665,10 +722,6 @@ def answer_student_question(
     safe_file = DEFAULT_SYLLABUS if syllabus_file == DEFAULT_SYLLABUS else Path(syllabus_file).name
 
     conn = get_conn()
-    rows = conn.execute(
-        "SELECT * FROM chunks WHERE enabled = 1 AND syllabus_file = ? ORDER BY page ASC, id ASC",
-        (safe_file,),
-    ).fetchall()
     explicit_chunk = (
         conn.execute("SELECT * FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
         if chunk_id is not None
@@ -678,7 +731,6 @@ def answer_student_question(
 
     search_question, query_latency_ms = _translate_query_to_english(question)
 
-    selected_chunks: list[dict] = []
     if context_text and context_text.strip():
         selected_chunks = [
             {
@@ -690,42 +742,19 @@ def answer_student_question(
         ]
     elif explicit_chunk is not None:
         selected_chunks = [dict(explicit_chunk)]
-    elif rows:
-        query_tokens = _extract_ascii_tokens(f"{question} {search_question}")
-        scored = []
-        for r in rows:
-            d = dict(r)
-            chunk_tokens = _extract_ascii_tokens(d["text_en"])
-            overlap = len(query_tokens & chunk_tokens) if query_tokens else 0
-            scored.append((overlap, d))
-
-        max_overlap = max(s[0] for s in scored)
-        if max_overlap > 0:
-            scored.sort(key=lambda x: (-x[0], x[1]["page"]))
-        # Pack top matching chunks up to ~3200 chars for accurate recall and fast latency
-        total_chars = 0
-        for _, d in scored:
-            if total_chars + len(d["text_en"]) > 3200 and selected_chunks:
-                break
-            selected_chunks.append(d)
-            total_chars += len(d["text_en"])
-        selected_chunks.sort(key=lambda c: c["page"])
     else:
         txt_path = SYLLABUS_DIR / safe_file
-        if not txt_path.exists():
+        conn = get_conn()
+        has_chunks = conn.execute(
+            "SELECT 1 FROM chunks WHERE enabled = 1 AND syllabus_file = ? LIMIT 1",
+            (safe_file,),
+        ).fetchone()
+        conn.close()
+        if not has_chunks and not txt_path.exists():
             raise FileNotFoundError(f"Syllabus file '{safe_file}' not found.")
-        try:
-            raw_text = txt_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            raw_text = txt_path.read_text(encoding="latin-1")
-        selected_chunks = [
-            {
-                "text_en": raw_text.strip()[:3200],
-                "text_hi": raw_text.strip()[:3200],
-                "source_label": f"Uploaded TXT: {safe_file}",
-                "page": 1,
-            }
-        ]
+        selected_chunks = _select_relevant_chunks(
+            safe_file, f"{question} {search_question}", max_chars=3200
+        )
 
     context_parts = []
     pages = []
@@ -812,5 +841,330 @@ def answer_student_question(
         "language": language,
         "route": final_route,
         "latency_ms": total_latency_ms,
+        "visual_spec": visual_spec,
+    }
+
+
+_FOLLOWUP_CHIP_BANKS: dict[str, dict[str, list[str]]] = {
+    "unanswered": {
+        "en": [
+            "Give me a hint",
+            "Explain this concept simply",
+            "Show me a real-life example",
+            "What does the syllabus say?",
+        ],
+        "hi": [
+            "मुझे एक संकेत दें",
+            "इस अवधारणा को सरलता से समझाएँ",
+            "रोज़मर्रा का उदाहरण दिखाएँ",
+            "पाठ में इसके बारे में क्या लिखा है?",
+        ],
+        "kn": [
+            "ಒಂದು ಸುಳಿವು ನೀಡಿ",
+            "ಈ ಪರಿಕಲ್ಪನೆಯನ್ನು ಸರಳವಾಗಿ ವಿವರಿಸಿ",
+            "ನಿಜ ಜೀವನದ ಉದಾಹರಣೆ ತೋರಿಸಿ",
+            "ಪಠ್ಯದಲ್ಲಿ ಇದರ ಬಗ್ಗೆ ಏನಿದೆ?",
+        ],
+    },
+    "incorrect": {
+        "en": [
+            "Why is my answer wrong?",
+            "Show me a real-life example",
+            "Explain step-by-step",
+            "How does the syllabus explain this?",
+        ],
+        "hi": [
+            "मेरा उत्तर गलत क्यों है?",
+            "रोज़मर्रा का उदाहरण दिखाएँ",
+            "चरण-दर-चरण समझाएँ",
+            "पाठ में यह कैसे समझाया गया है?",
+        ],
+        "kn": [
+            "ನನ್ನ ಉತ್ತರ ಏಕೆ ತಪ್ಪಾಗಿದೆ?",
+            "ನಿಜ ಜೀವನದ ಉದಾಹರಣೆ ತೋರಿಸಿ",
+            "ಹಂತ ಹಂತವಾಗಿ ವಿವರಿಸಿ",
+            "ಪಠ್ಯದಲ್ಲಿ ಇದನ್ನು ಹೇಗೆ ವಿವರಿಸಲಾಗಿದೆ?",
+        ],
+    },
+    "correct": {
+        "en": [
+            "Why does this work?",
+            "Show me a real-life example",
+            "Give me a quick recap",
+            "How does this connect to the syllabus?",
+        ],
+        "hi": [
+            "यह उत्तर सही क्यों है?",
+            "रोज़मर्रा का उदाहरण दिखाएँ",
+            "संक्षेप में दोहराएँ",
+            "यह पाठ से कैसे जुड़ता है?",
+        ],
+        "kn": [
+            "ಈ ಉತ್ತರ ಏಕೆ ಸರಿಯಾಗಿದೆ?",
+            "ನಿಜ ಜೀವನದ ಉದಾಹರಣೆ ತೋರಿಸಿ",
+            "ಸಂಕ್ಷಿಪ್ತ ಸಾರಾಂಶ ನೀಡಿ",
+            "ಇದು ಪಠ್ಯಕ್ಕೆ ಹೇಗೆ ಸಂಬಂಧಿಸಿದೆ?",
+        ],
+    },
+}
+
+
+def _build_suggested_followups(
+    language: str,
+    answered: bool,
+    is_correct: Optional[bool],
+    user_message: str,
+    history: list[dict[str, str]],
+) -> list[str]:
+    lang = language if language in ("en", "hi", "kn") else "en"
+    bucket = "unanswered" if not answered else ("correct" if is_correct else "incorrect")
+    candidates = _FOLLOWUP_CHIP_BANKS[bucket][lang]
+
+    asked = {user_message.strip().lower()}
+    for turn in history:
+        role = str(turn.get("role") or "").lower()
+        txt = str(turn.get("content") or turn.get("text") or turn.get("user") or "").strip().lower()
+        if txt and role in ("student", "user", ""):
+            asked.add(txt)
+
+    filtered = [c for c in candidates if c.lower() not in asked]
+    if len(filtered) < 2:
+        filtered = candidates
+    return filtered[:3]
+
+
+def _offline_followup_reply(
+    language: str,
+    answered: bool,
+    is_correct: Optional[bool],
+    chosen_label: str,
+    chunk_text: str,
+    citation: str,
+) -> str:
+    snippet = chunk_text.strip()[:180]
+    if language == "kn":
+        if answered and not is_correct and chosen_label:
+            return (
+                f"ಸ್ಥಳೀಯ AI ಪ್ರಸ್ತುತ ಲಭ್ಯವಿಲ್ಲ, ಆದರೆ ಪಠ್ಯ ({citation}) ಪ್ರಕಾರ ಮುಖ್ಯ ಅಂಶ ಹೀಗಿದೆ: {snippet}. "
+                f"ನೀವು ಆಯ್ಕೆ ಮಾಡಿದ '{chosen_label}' ಉತ್ತರವನ್ನು ಈ ಪಠ್ಯದೊಂದಿಗೆ ಹಂತ ಹಂತವಾಗಿ ಹೋಲಿಸಿ ನೋಡಿ."
+            )
+        return (
+            f"ಸ್ಥಳೀಯ AI ಪ್ರಸ್ತುತ ಲಭ್ಯವಿಲ್ಲ. ಪಠ್ಯ ({citation}) ರಲ್ಲಿನ ಮುಖ್ಯ ಅಂಶ: {snippet}. "
+            "ದಯವಿಟ್ಟು ಈ ಅಂಶವನ್ನು ಗಮನದಲ್ಲಿಟ್ಟುಕೊಂಡು ಹಂತ ಹಂತವಾಗಿ ಯೋಚಿಸಿ."
+        )
+    if language == "hi":
+        if answered and not is_correct and chosen_label:
+            return (
+                f"स्थानीय AI अभी उपलब्ध नहीं है, लेकिन पाठ ({citation}) का मुख्य बिंदु यह है: {snippet}। "
+                f"अपने चुने हुए उत्तर '{chosen_label}' को इस नियम से चरण-दर-चरण मिलाकर देखें।"
+            )
+        return (
+            f"स्थानीय AI अभी उपलब्ध नहीं है। पाठ ({citation}) का मुख्य बिंदु: {snippet}। "
+            "इसे ध्यान में रखकर चरण-दर-चरण सोचें।"
+        )
+    if answered and not is_correct and chosen_label:
+        return (
+            f"Local AI is currently unavailable, but based on {citation}: {snippet}. "
+            f"Compare your choice '{chosen_label}' against this step by step."
+        )
+    return (
+        f"Local AI is currently unavailable. Key takeaway from {citation}: {snippet}. "
+        "Work through this concept one step at a time."
+    )
+
+
+def answer_tutor_followup(
+    student_id: str,
+    question_id: int,
+    user_message: str,
+    session_id: Optional[int] = None,
+    chosen_option_index: Optional[int] = None,
+    misconception_id: Optional[str] = None,
+    language: str = "en",
+    source_filename: Optional[str] = None,
+    history: Optional[list[dict[str, str]]] = None,
+) -> dict:
+    conn = get_conn()
+    q_row = conn.execute("SELECT * FROM questions WHERE id = ?", (question_id,)).fetchone()
+    sess_row = (
+        conn.execute("SELECT syllabus_file FROM sessions WHERE id = ?", (session_id,)).fetchone()
+        if session_id is not None
+        else None
+    )
+    conn.close()
+
+    if not q_row:
+        raise ValueError(f"Question {question_id} not found.")
+
+    effective_file = (
+        source_filename
+        or (sess_row["syllabus_file"] if sess_row and sess_row["syllabus_file"] else None)
+        or q_row["syllabus_file"]
+        or DEFAULT_SYLLABUS
+    )
+    safe_file = DEFAULT_SYLLABUS if effective_file == DEFAULT_SYLLABUS else Path(effective_file).name
+
+    options = json.loads(q_row["options_json"])
+    correct_idx = int(q_row["correct_index"])
+    correct_label = options[correct_idx]["label"] if 0 <= correct_idx < len(options) else ""
+    chosen_label = ""
+    is_correct: Optional[bool] = None
+    diag_misc = misconception_id
+
+    if chosen_option_index is not None and 0 <= chosen_option_index < len(options):
+        chosen_opt = options[chosen_option_index]
+        chosen_label = str(chosen_opt.get("label") or "")
+        is_correct = chosen_option_index == correct_idx
+        if not is_correct and not diag_misc:
+            diag_misc = chosen_opt.get("misconception_id") or "M5"
+
+    search_msg, q_ms = _translate_query_to_english(user_message)
+    chunks = _select_relevant_chunks(
+        safe_file,
+        f"{search_msg} {search_msg} {q_row['text_en']}",
+        max_chars=3200,
+        fallback_misc_id=diag_misc,
+    )
+
+    context_parts = []
+    pages = []
+    for ch in chunks:
+        context_parts.append(f"[p. {ch['page']}] {ch['text_en']}")
+        pages.append(str(ch["page"]))
+    source_label = chunks[0]["source_label"]
+    citation = f"{source_label} (p. {', '.join(pages)})"
+    context_blob = "\n\n".join(context_parts)[:3000]
+
+    turns = history or []
+    formatted_history: list[str] = []
+    for turn in turns[-6:]:
+        role_raw = str(turn.get("role") or "student").strip().lower()
+        text_raw = str(turn.get("content") or turn.get("text") or "").strip()
+        if text_raw:
+            speaker = "Tutor" if role_raw in ("tutor", "assistant") else "Student"
+            formatted_history.append(f"{speaker}: {text_raw[:320]}")
+    history_block = "\n".join(formatted_history) if formatted_history else "(No prior follow-up turns yet)"
+
+    answered = chosen_option_index is not None
+    options_summary = ", ".join(f"[{i}] {o.get('label', '')}" for i, o in enumerate(options))
+
+    if answered:
+        answer_state = (
+            f"Student's Chosen Option: '{chosen_label}' (Result: {'CORRECT' if is_correct else 'INCORRECT'}). "
+            f"Correct Option: '{correct_label}'. "
+            f"Diagnosed Misconception: {diag_misc or 'None'}."
+        )
+        spoiler_rule = (
+            "Explain clearly why the student's chosen option was right or reflects the misconception, "
+            "using the syllabus excerpts and a relatable everyday Indian example if helpful. "
+            "NEVER reveal answers to any other or upcoming quiz questions."
+        )
+    else:
+        answer_state = "Student has NOT submitted an answer to this question yet."
+        spoiler_rule = (
+            "Guide the student with a clear conceptual hint, step-by-step thinking, or everyday example—NEVER "
+            "directly state which option is the final answer for this question or any other quiz question."
+        )
+
+    en_sys = (
+        "You are VidyaSetu, a warm, encouraging school tutor for Indian students. "
+        "Answer the student's question strictly using the provided syllabus excerpts, active quiz context, and recent thread. "
+        f"{spoiler_rule} "
+        "If the student asks specifically about another topic or term from the uploaded syllabus excerpts, answer it strictly using ONLY facts present in the excerpts without adding outside facts. "
+        "Respond in clear, encouraging English in 2-4 concise sentences."
+    )
+    en_usr = (
+        f"Active Question: {q_row['text_en']}\n"
+        f"Options: {options_summary}\n"
+        f"{answer_state}\n"
+        f"Syllabus Excerpts ({citation}):\n{context_blob}\n\n"
+        f"Recent Follow-up Thread:\n{history_block}\n\n"
+        f"Student's New Follow-up: {search_msg.strip()}\n"
+        "Tutor Reply in English:"
+    )
+
+    english_reply, route, reply_ms = generate_with_fallback(
+        en_sys,
+        en_usr,
+        max_tokens=420,
+        groq_timeout=12.0,
+        language="en",
+    )
+    total_ms = q_ms + reply_ms
+
+    if route.startswith("offline_fallback"):
+        final_reply = _offline_followup_reply(
+            language=language,
+            answered=answered,
+            is_correct=is_correct,
+            chosen_label=chosen_label,
+            chunk_text=chunks[0]["text_en"] if chunks else "",
+            citation=citation,
+        )
+    elif language in ("hi", "kn"):
+        translated, tr_route, tr_ms = _translate_grounded_answer(english_reply, language)
+        total_ms += tr_ms
+        if tr_route.startswith("offline_fallback"):
+            final_reply = english_reply
+        else:
+            final_reply = translated
+            route = tr_route
+    else:
+        final_reply = english_reply
+
+    is_custom_txt = (
+        safe_file != DEFAULT_SYLLABUS
+        or (chunks and chunks[0].get("concept_id") == "uploaded_syllabus")
+    )
+    wants_visual = any(
+        kw in search_msg.lower()
+        for kw in ("visual", "diagram", "example", "step", "show", "chart", "compare", "why", "explain")
+    )
+    visual_spec: dict | None = None
+    if not is_custom_txt and (diag_misc or wants_visual):
+        visual_spec = _deterministic_fraction_visual(diag_misc or "M1", q_row["text_en"])
+    elif is_custom_txt and (wants_visual or len(turns) == 0):
+        visual_spec = generate_visual_spec_for_context(
+            f"{english_reply}\n\n{context_blob[:1200]}",
+            f"{q_row['text_en']} — {search_msg}",
+            safe_file,
+            allow_llm=route.startswith("groq:") and not route.startswith("offline_fallback"),
+        )
+
+    suggested = _build_suggested_followups(
+        language=language,
+        answered=answered,
+        is_correct=is_correct,
+        user_message=user_message,
+        history=turns,
+    )
+
+    if not route.startswith("offline_fallback"):
+        conn = get_conn()
+        cur = conn.cursor()
+        cur.execute(
+            """
+            INSERT INTO explanations (student_id, misconception_id, language, text, citation, chunk_id, visual_spec_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'draft')
+            """,
+            (
+                student_id,
+                diag_misc or "FOLLOWUP",
+                language,
+                final_reply,
+                citation,
+                chunks[0].get("id") if chunks else None,
+                json.dumps(visual_spec, ensure_ascii=False) if visual_spec else None,
+            ),
+        )
+        conn.commit()
+        conn.close()
+
+    return {
+        "reply": final_reply,
+        "citation": citation,
+        "route": route,
+        "latency_ms": total_ms,
+        "suggested_followups": suggested,
         "visual_spec": visual_spec,
     }

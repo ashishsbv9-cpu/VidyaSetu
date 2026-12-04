@@ -166,6 +166,53 @@ def run_full_flow() -> None:
         assert ask_res["answer"].strip()
         assert ask_res["visual_spec"] is not None
 
+        # Verify interactive multi-turn quiz follow-up Q&A during active session
+        fu_turn1 = assert_status(
+            client.post(
+                "/api/tutor/followup",
+                json={
+                    "student_id": "asha",
+                    "session_id": pre_session_id,
+                    "question_id": first_q["id"],
+                    "user_message": "Why is my answer wrong?",
+                    "chosen_option_index": 0,
+                    "misconception_id": "M1",
+                    "language": "en",
+                    "history": [],
+                },
+            ),
+            200,
+            "tutor followup turn 1 en",
+        )
+        assert fu_turn1["reply"].strip()
+        assert fu_turn1["citation"].strip()
+        assert len(fu_turn1["suggested_followups"]) >= 2
+
+        fu_turn2 = assert_status(
+            client.post(
+                "/api/tutor/followup",
+                json={
+                    "student_id": "asha",
+                    "session_id": pre_session_id,
+                    "question_id": first_q["id"],
+                    "user_message": "ಇದಕ್ಕೆ ನಿಜ ಜೀವನದ ಉದಾಹರಣೆ ತೋರಿಸಿ",
+                    "chosen_option_index": 0,
+                    "misconception_id": "M1",
+                    "language": "kn",
+                    "source_filename": "fractions_notes.txt",
+                    "history": [
+                        {"role": "student", "content": "Why is my answer wrong?"},
+                        {"role": "tutor", "content": fu_turn1["reply"]},
+                    ],
+                },
+            ),
+            200,
+            "tutor followup turn 2 kn with uploaded txt",
+        )
+        assert fu_turn2["reply"].strip()
+        assert len(fu_turn2["suggested_followups"]) >= 2
+        print("3b. Follow-up multi-turn verified (en -> kn):", fu_turn2["route"])
+
         # Use a unique student_id per run or check after answering post-test questions
         post_start = assert_status(
             client.post(

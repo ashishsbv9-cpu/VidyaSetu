@@ -110,6 +110,32 @@ export interface TutorResponse {
   visual_spec?: VisualSpec | null;
 }
 
+export interface FollowupHistoryTurn {
+  role: "student" | "tutor";
+  content: string;
+}
+
+export interface TutorFollowupRequest {
+  student_id: string;
+  session_id?: number | null;
+  question_id: number;
+  user_message: string;
+  chosen_option_index?: number | null;
+  misconception_id?: string | null;
+  language: Language;
+  source_filename?: string;
+  history?: FollowupHistoryTurn[];
+}
+
+export interface TutorFollowupResponse {
+  reply: string;
+  citation: string;
+  route: string;
+  latency_ms: number;
+  suggested_followups: string[];
+  visual_spec?: VisualSpec | null;
+}
+
 export interface StudentAskResponse {
   answer: string;
   citation: string;
@@ -181,3 +207,23 @@ export interface AuditDecision {
   latency_ms: number;
   ts: string;
 }
+
+export interface VoiceTranscribeResponse {
+  available: boolean;
+  text: string;
+  language: Language;
+  route: string;
+  latency_ms: number;
+  message?: string;
+}
+
+export type VoiceSpeakResult =
+  | { available: true; audioBlob: Blob; route: string }
+  | {
+      available: false;
+      language: Language;
+      route: string;
+      cleaned_text?: string;
+      fallback?: string;
+      reason: string;
+    };

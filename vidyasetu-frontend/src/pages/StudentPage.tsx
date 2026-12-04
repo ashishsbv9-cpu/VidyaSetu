@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { FileQnaBox } from "../components/FileQnaBox";
 import { InteractiveVisual } from "../components/InteractiveVisual";
+import { VoiceListenButton } from "../components/VoiceControls";
 import type {
   AnswerResponse,
   Language,
@@ -27,6 +28,7 @@ export function StudentPage() {
   const [adaptiveWhy, setAdaptiveWhy] = useState<string>("");
 
   const [lastAnswer, setLastAnswer] = useState<AnswerResponse | null>(null);
+  const [chosenOptionIdx, setChosenOptionIdx] = useState<number | null>(null);
   const [tutor, setTutor] = useState<TutorResponse | null>(null);
   const [result, setResult] = useState<StudentResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -64,6 +66,7 @@ export function StudentPage() {
     setLoading(true);
     setError("");
     setLastAnswer(null);
+    setChosenOptionIdx(null);
     setTutor(null);
     try {
       const data = await api.startSession(
@@ -112,6 +115,7 @@ export function StudentPage() {
 
     setLoading(true);
     setError("");
+    setChosenOptionIdx(optionIdx);
     try {
       const ans = await api.submitAnswer(
         sessionId,
@@ -153,6 +157,7 @@ export function StudentPage() {
         setAdaptiveQuestion(lastAnswer.next_item.question);
         setAdaptiveWhy(lastAnswer.next_item.why_this_question);
         setLastAnswer(null);
+        setChosenOptionIdx(null);
         setTutor(null);
         setPhase("adaptive");
         return;
@@ -160,6 +165,7 @@ export function StudentPage() {
       if (qIndex + 1 < questions.length) {
         setQIndex(qIndex + 1);
         setLastAnswer(null);
+        setChosenOptionIdx(null);
         setTutor(null);
       } else {
         await startPhase(selectedStudent, "post", language, selectedFile);
@@ -170,6 +176,7 @@ export function StudentPage() {
       if (qIndex + 1 < questions.length) {
         setQIndex(qIndex + 1);
         setLastAnswer(null);
+        setChosenOptionIdx(null);
         setTutor(null);
         setPhase("pre");
       } else {
@@ -179,6 +186,7 @@ export function StudentPage() {
       if (qIndex + 1 < questions.length) {
         setQIndex(qIndex + 1);
         setLastAnswer(null);
+        setChosenOptionIdx(null);
         setTutor(null);
       } else {
         setLoading(true);
@@ -204,6 +212,7 @@ export function StudentPage() {
     setAdaptiveQuestion(null);
     setAdaptiveWhy("");
     setLastAnswer(null);
+    setChosenOptionIdx(null);
     setTutor(null);
     setResult(null);
     loadLobby();
@@ -417,6 +426,14 @@ export function StudentPage() {
                 disabled={loading || lastAnswer !== null}
                 onClick={() => handleOptionClick(idx)}
                 className="option-btn"
+                style={
+                  chosenOptionIdx === idx
+                    ? {
+                        borderColor: "var(--primary)",
+                        background: "var(--primary-soft)",
+                      }
+                    : undefined
+                }
               >
                 {opt}
               </button>
@@ -483,8 +500,15 @@ export function StudentPage() {
                   language={language}
                 />
               )}
-              <div className="muted" style={{ fontSize: "0.72rem" }}>
-                Route: {tutor.route} ({tutor.latency_ms} ms)
+              <div className="row-between">
+                <VoiceListenButton
+                  text={tutor.explanation}
+                  language={language}
+                  studentId={selectedStudent.id}
+                />
+                <div className="muted" style={{ fontSize: "0.72rem" }}>
+                  Route: {tutor.route} ({tutor.latency_ms} ms)
+                </div>
               </div>
             </div>
           )}
@@ -505,6 +529,19 @@ export function StudentPage() {
           syllabusFile={selectedFile}
           studentId={selectedStudent.id}
           defaultLanguage={language}
+          activeQuiz={
+            phase !== "done" && activeQuestion
+              ? {
+                  sessionId,
+                  questionId: activeQuestion.id,
+                  chosenOptionIndex: chosenOptionIdx,
+                  misconceptionId:
+                    lastAnswer?.diagnosis.misconception_id ?? null,
+                  answered: lastAnswer !== null,
+                  isCorrect: lastAnswer ? lastAnswer.diagnosis.correct : null,
+                }
+              : null
+          }
         />
       )}
     </div>

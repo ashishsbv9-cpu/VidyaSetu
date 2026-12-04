@@ -84,6 +84,27 @@ class TutorExplainResponse(BaseModel):
     visual_spec: Optional[VisualSpec] = None
 
 
+class TutorFollowupRequest(BaseModel):
+    student_id: str
+    session_id: Optional[int] = None
+    question_id: int
+    user_message: str = Field(min_length=1, max_length=1000)
+    chosen_option_index: Optional[int] = Field(default=None, ge=0, le=3)
+    misconception_id: Optional[str] = None
+    language: LanguageCode = "en"
+    source_filename: Optional[str] = None
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+class TutorFollowupResponse(BaseModel):
+    reply: str
+    citation: str
+    route: str
+    latency_ms: int
+    suggested_followups: list[str]
+    visual_spec: Optional[VisualSpec] = None
+
+
 class WorksheetDraftRequest(BaseModel):
     topic: str = "Class 6 Mathematics - Fractions"
     language: LanguageCode = "en"
@@ -115,3 +136,18 @@ class StudentAskResponse(BaseModel):
     route: str
     latency_ms: int
     visual_spec: Optional[VisualSpec] = None
+
+
+class VoiceTranscribeResponse(BaseModel):
+    available: bool
+    text: str
+    language: LanguageCode
+    route: str
+    latency_ms: int
+    message: str = ""
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2500)
+    language: LanguageCode = "en"
+    student_id: Optional[str] = None

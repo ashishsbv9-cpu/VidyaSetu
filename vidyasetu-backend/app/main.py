@@ -1,7 +1,7 @@
 import json
 from datetime import datetime
 from typing import Optional
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Response, UploadFile
 from app.db import (
     DEFAULT_SYLLABUS,
     ensure_syllabus_questions,
@@ -16,12 +16,22 @@ from app.llm_router import generate_with_fallback, get_router_status
 from app.schemas import (
     AnswerRequest,
     ApproveRequest,
+    LanguageCode,
     SessionStartRequest,
     StudentAskRequest,
     TutorExplainRequest,
+    TutorFollowupRequest,
+    TutorFollowupResponse,
+    VoiceSpeakRequest,
+    VoiceTranscribeResponse,
     WorksheetDraftRequest,
 )
-from app.tutor import answer_student_question, build_tutor_explanation
+from app.tutor import (
+    answer_student_question,
+    answer_tutor_followup,
+    build_tutor_explanation,
+)
+from app.voice import synthesize_speech_bytes, transcribe_audio_bytes
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="VidyaLoop AI / VidyaSetu Backend")
@@ -232,6 +242,35 @@ def tutor_explain(req: TutorExplainRequest):
         rule_or_model=res["route"],
         input_summary=f"misc={req.misconception_id}, lang={req.language}, q={req.question_id}",
         output_summary=f"citation={res['citation']}, cached={res['cache_hit']}",
+        route=res["route"],
+        latency_ms=res["latency_ms"],
+    )
+    return res
+
+
+@app.post("/api/tutor/followup", response_model=TutorFollowupResponse)
+def tutor_followup(req: TutorFollowupRequest):
+    try:
+        res = answer_tutor_followup(
+            student_id=req.student_id,
+            question_id=req.question_id,
+            user_message=req.user_message,
+            session_id=req.session_id,
+            chosen_option_index=req.chosen_option_index,
+            misconception_id=req.misconception_id,
+            language=req.language,
+            source_filename=req.source_filename,
+            history=req.history,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    log_decision(
+        student_id=req.student_id,
+        step="tutor_followup",
+        rule_or_model=res["route"],
+        input_summary=f"q={req.question_id}, lang={req.language}, msg={req.user_message[:60]}",
+        output_summary=f"citation={res['citation']}, turns={len(req.history) + 1}",
         route=res["route"],
         latency_ms=res["latency_ms"],
     )
@@ -487,6 +526,61 @@ def teacher_approve(req: ApproveRequest):
 @app.get("/api/health/llm")
 def health_llm(force: bool = False):
     return get_router_status(force_check=force)
+
+
+@app.post("/api/voice/transcribe", response_model=VoiceTranscribeResponse)
+async def voice_transcribe(
+    file: UploadFile = File(...),
+    language: LanguageCode = Form(default="en"),
+    student_id: Optional[str] = Form(default=None),
+):
+    raw_bytes = await file.read()
+    res = transcribe_audio_bytes(
+        audio_bytes=raw_bytes,
+        filename=file.filename or "recording.webm",
+        language=language,
+    )
+    if student_id:
+        log_decision(
+            student_id=student_id,
+            step="voice_transcribe",
+            rule_or_model=res["route"],
+            input_summary=f"lang={language}, bytes={len(raw_bytes)}",
+            output_summary=f"available={res['available']}, chars={len(res['text'])}",
+            route=res["route"],
+            latency_ms=res["latency_ms"],
+        )
+    return res
+
+
+@app.post("/api/voice/speak")
+def voice_speak(req: VoiceSpeakRequest):
+    res = synthesize_speech_bytes(req.text, language=req.language)
+    if req.student_id:
+        log_decision(
+            student_id=req.student_id,
+            step="voice_speak",
+            rule_or_model=res["route"],
+            input_summary=f"lang={req.language}, chars={len(req.text)}",
+            output_summary=f"available={res['available']}",
+            route=res["route"],
+        )
+    if res["available"]:
+        return Response(
+            content=res["audio_bytes"],
+            media_type=res["media_type"],
+            headers={
+                "X-Voice-Route": res["route"],
+            },
+        )
+    return {
+        "available": False,
+        "language": res["language"],
+        "route": res["route"],
+        "cleaned_text": res.get("cleaned_text", ""),
+        "fallback": res.get("fallback", "browser"),
+        "reason": res["reason"],
+    }
 
 
 @app.get("/api/audit")

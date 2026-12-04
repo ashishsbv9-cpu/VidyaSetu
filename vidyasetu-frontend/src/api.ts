@@ -10,7 +10,11 @@ import type {
   StudentResult,
   SyllabusFile,
   TeacherSummary,
+  TutorFollowupRequest,
+  TutorFollowupResponse,
   TutorResponse,
+  VoiceSpeakResult,
+  VoiceTranscribeResponse,
 } from "./types";
 
 const BASE_URL = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
@@ -91,6 +95,13 @@ export const api = {
       }),
     }),
 
+  askTutorFollowup: (payload: TutorFollowupRequest) =>
+    request<TutorFollowupResponse>("/api/tutor/followup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
   askFileQuestion: (
     student_id: string,
     syllabus_file: string,
@@ -169,5 +180,53 @@ export const api = {
   getAudit: (student_id?: string) => {
     const q = student_id ? `?student_id=${encodeURIComponent(student_id)}` : "";
     return request<{ decisions: AuditDecision[] }>(`/api/audit${q}`);
+  },
+
+  transcribeVoice: (
+    audioBlob: Blob,
+    language: Language,
+    studentId?: string
+  ) => {
+    const form = new FormData();
+    const ext = audioBlob.type.includes("wav")
+      ? "wav"
+      : audioBlob.type.includes("ogg")
+      ? "ogg"
+      : "webm";
+    form.append("file", audioBlob, `recording.${ext}`);
+    form.append("language", language);
+    if (studentId) {
+      form.append("student_id", studentId);
+    }
+    return request<VoiceTranscribeResponse>("/api/voice/transcribe", {
+      method: "POST",
+      body: form,
+    });
+  },
+
+  synthesizeSpeech: async (
+    text: string,
+    language: Language,
+    studentId?: string
+  ): Promise<VoiceSpeakResult> => {
+    const res = await fetch(`${BASE_URL}/api/voice/speak`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, language, student_id: studentId }),
+    });
+    if (!res.ok) {
+      const errText = await res.text();
+      throw new Error(errText || `HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.startsWith("audio/")) {
+      const audioBlob = await res.blob();
+      return {
+        available: true,
+        audioBlob,
+        route: res.headers.get("x-voice-route") || "backend",
+      };
+    }
+    return (await res.json()) as VoiceSpeakResult;
   },
 };
