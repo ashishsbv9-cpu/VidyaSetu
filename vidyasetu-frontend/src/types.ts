@@ -1,4 +1,5 @@
 export type Language = "en" | "hi";
+export type AnswerLanguage = "en" | "hi" | "kn";
 
 export interface Student {
   id: string;
@@ -61,6 +62,15 @@ export interface TutorResponse {
   route: string;
   latency_ms: number;
   cache_hit: boolean;
+}
+
+export interface StudentAskResponse {
+  answer: string;
+  citation: string;
+  syllabus_file: string;
+  language: AnswerLanguage;
+  route: string;
+  latency_ms: number;
 }
 
 export interface StudentResult {

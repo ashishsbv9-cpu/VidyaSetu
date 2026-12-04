@@ -1,10 +1,12 @@
 import type {
+  AnswerLanguage,
   AnswerResponse,
   AuditDecision,
   HealthStatus,
   Language,
   SessionStartResponse,
   Student,
+  StudentAskResponse,
   StudentResult,
   SyllabusFile,
   TeacherSummary,
@@ -78,6 +80,23 @@ export const api = {
         misconception_id,
         language,
         syllabus_file,
+      }),
+    }),
+
+  askFileQuestion: (
+    student_id: string,
+    syllabus_file: string,
+    question: string,
+    language: AnswerLanguage
+  ) =>
+    request<StudentAskResponse>("/api/student/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        student_id,
+        syllabus_file,
+        question,
+        language,
       }),
     }),
 

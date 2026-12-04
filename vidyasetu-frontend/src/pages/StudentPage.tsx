@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { FileQnaBox } from "../components/FileQnaBox";
 import type {
   AnswerResponse,
   Language,
@@ -281,6 +282,13 @@ export function StudentPage() {
             ))}
           </div>
         </div>
+
+        {selectedFile && (
+          <FileQnaBox
+            syllabusFile={selectedFile}
+            defaultLanguage={language}
+          />
+        )}
       </div>
     );
   }
@@ -476,6 +484,14 @@ export function StudentPage() {
               : "Next →"}
           </button>
         </div>
+      )}
+
+      {selectedFile && (
+        <FileQnaBox
+          syllabusFile={selectedFile}
+          studentId={selectedStudent.id}
+          defaultLanguage={language}
+        />
       )}
     </div>
   );
