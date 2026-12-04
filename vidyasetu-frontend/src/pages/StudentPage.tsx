@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { FileQnaBox } from "../components/FileQnaBox";
+import { InteractiveVisual } from "../components/InteractiveVisual";
 import type {
   AnswerResponse,
   Language,
@@ -127,7 +128,11 @@ export function StudentPage() {
           currentQ.id,
           ans.diagnosis.misconception_id,
           language,
-          selectedFile || undefined
+          selectedFile || undefined,
+          {
+            source_filename: selectedFile || undefined,
+            context_text: currentQ.prompt,
+          }
         );
         setTutor(exp);
       } else {
@@ -282,13 +287,6 @@ export function StudentPage() {
             ))}
           </div>
         </div>
-
-        {selectedFile && (
-          <FileQnaBox
-            syllabusFile={selectedFile}
-            defaultLanguage={language}
-          />
-        )}
       </div>
     );
   }
@@ -332,6 +330,12 @@ export function StudentPage() {
           >
             हिंदी
           </button>
+          <button
+            onClick={() => handleLanguageChange("kn")}
+            className={`btn btn-sm ${language === "kn" ? "btn-primary" : ""}`}
+          >
+            ಕನ್ನಡ
+          </button>
           <button onClick={handleExitSession} className="link-btn">
             Exit Session
           </button>
@@ -346,6 +350,8 @@ export function StudentPage() {
           <h2 style={{ margin: 0 }}>
             {language === "hi"
               ? "शाबाश! आपका अभ्यास पूरा हुआ"
+              : language === "kn"
+              ? "ಭೇಷ್! ನಿಮ್ಮ ಅಭ್ಯಾಸ ಪೂರ್ಣಗೊಂಡಿದೆ"
               : "Great work! Topic Loop Completed"}
           </h2>
           <div className="muted">Source File: {selectedFile}</div>
@@ -439,6 +445,8 @@ export function StudentPage() {
               {lastAnswer.diagnosis.correct
                 ? language === "hi"
                   ? "सही उत्तर!"
+                  : language === "kn"
+                  ? "ಸರಿಯಾದ ಉತ್ತರ!"
                   : "Correct!"
                 : `${lastAnswer.diagnosis.error_type} (${
                     lastAnswer.diagnosis.misconception_id || "Review"
@@ -450,7 +458,7 @@ export function StudentPage() {
           </div>
 
           {tutor && (
-            <div className="tutor-box stack" style={{ gap: "8px" }}>
+            <div className="tutor-box stack" style={{ gap: "10px" }}>
               <div className="row-between">
                 <strong style={{ fontSize: "0.75rem", color: "var(--amber)" }}>
                   VIDYASETU TUTOR
@@ -469,6 +477,12 @@ export function StudentPage() {
               >
                 {tutor.explanation}
               </p>
+              {tutor.visual_spec && (
+                <InteractiveVisual
+                  spec={tutor.visual_spec}
+                  language={language}
+                />
+              )}
               <div className="muted" style={{ fontSize: "0.72rem" }}>
                 Route: {tutor.route} ({tutor.latency_ms} ms)
               </div>

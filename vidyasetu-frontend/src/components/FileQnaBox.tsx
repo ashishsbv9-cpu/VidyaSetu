@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { InteractiveVisual } from "./InteractiveVisual";
 import type { AnswerLanguage, StudentAskResponse } from "../types";
 
 interface QnaEntry {
@@ -25,7 +26,14 @@ export function FileQnaBox({
   studentId = "student",
   defaultLanguage = "en",
 }: FileQnaBoxProps) {
-  const [answerLang, setAnswerLang] = useState<AnswerLanguage>(defaultLanguage);
+  const [langOverride, setLangOverride] = useState<{
+    base: AnswerLanguage;
+    chosen: AnswerLanguage;
+  } | null>(null);
+  const answerLang =
+    langOverride && langOverride.base === defaultLanguage
+      ? langOverride.chosen
+      : defaultLanguage;
   const [questionText, setQuestionText] = useState("");
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
@@ -79,7 +87,9 @@ export function FileQnaBox({
             <button
               key={opt.code}
               type="button"
-              onClick={() => setAnswerLang(opt.code)}
+              onClick={() =>
+                setLangOverride({ base: defaultLanguage, chosen: opt.code })
+              }
               className={`btn btn-sm ${
                 answerLang === opt.code ? "btn-primary" : ""
               }`}
@@ -140,6 +150,12 @@ export function FileQnaBox({
               >
                 {entry.response.answer}
               </p>
+              {entry.response.visual_spec && (
+                <InteractiveVisual
+                  spec={entry.response.visual_spec}
+                  language={entry.response.language}
+                />
+              )}
               <div className="muted" style={{ fontSize: "0.72rem" }}>
                 Language: {entry.response.language.toUpperCase()} • Route:{" "}
                 {entry.response.route} ({entry.response.latency_ms} ms)

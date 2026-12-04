@@ -124,6 +124,7 @@ def init_db() -> None:
             text TEXT NOT NULL,
             citation TEXT NOT NULL,
             chunk_id INTEGER,
+            visual_spec_json TEXT,
             status TEXT NOT NULL DEFAULT 'draft',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         );
@@ -150,6 +151,7 @@ def init_db() -> None:
     _ensure_column(cur, "chunks", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
     _ensure_column(cur, "sessions", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
     _ensure_column(cur, "responses", "is_adaptive", "INTEGER NOT NULL DEFAULT 0")
+    _ensure_column(cur, "explanations", "visual_spec_json", "TEXT")
 
     if cur.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0:
         cur.execute(

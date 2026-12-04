@@ -13,7 +13,19 @@ def _extract_json_block(raw: str) -> Any:
     if fence_match:
         text = fence_match.group(1).strip()
 
-    for open_ch, close_ch in (("[", "]"), ("{", "}")):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        pass
+
+    brace_idx = text.find("{")
+    bracket_idx = text.find("[")
+    if brace_idx != -1 and (bracket_idx == -1 or brace_idx < bracket_idx):
+        pairs = (("{", "}"), ("[", "]"))
+    else:
+        pairs = (("[", "]"), ("{", "}"))
+
+    for open_ch, close_ch in pairs:
         start = text.find(open_ch)
         end = text.rfind(close_ch)
         if start != -1 and end > start:
@@ -241,8 +253,8 @@ def generate_questions_from_text(filename: str, topic: str, content: str) -> tup
     raw_text, route, latency_ms = generate_with_fallback(
         system_prompt,
         user_prompt,
-        max_tokens=900,
-        groq_timeout=10.0,
+        max_tokens=1600,
+        groq_timeout=15.0,
         json_mode=True,
     )
 

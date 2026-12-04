@@ -222,6 +222,9 @@ def tutor_explain(req: TutorExplainRequest):
         req.language,
         question_id=req.question_id,
         syllabus_file=req.syllabus_file,
+        source_filename=req.source_filename,
+        chunk_id=req.chunk_id,
+        context_text=req.context_text,
     )
     log_decision(
         student_id=req.student_id,
@@ -243,6 +246,8 @@ def student_ask_txt(req: StudentAskRequest):
             syllabus_file=req.syllabus_file,
             question=req.question,
             language=req.language,
+            chunk_id=req.chunk_id,
+            context_text=req.context_text,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -378,12 +383,25 @@ def teacher_summary():
         else "No misconception responses recorded yet."
     )
 
+    pending_exp_list = []
+    for r in pending_explanations:
+        item = dict(r)
+        raw_vs = item.pop("visual_spec_json", None)
+        if raw_vs:
+            try:
+                item["visual_spec"] = json.loads(raw_vs)
+            except Exception:
+                item["visual_spec"] = None
+        else:
+            item["visual_spec"] = None
+        pending_exp_list.append(item)
+
     return {
         "class_summary": summary_text,
         "misconception_chart": chart,
         "student_deltas": deltas,
         "approval_queue": {
-            "explanations": [dict(r) for r in pending_explanations],
+            "explanations": pending_exp_list,
             "worksheets": [dict(r) for r in pending_worksheets],
         },
     }
@@ -393,7 +411,13 @@ def teacher_summary():
 def draft_worksheet(req: WorksheetDraftRequest):
     prompt_sys = "You are a helpful Indian Grade 6 teacher assistant. Draft 3 concise practice questions in plain text."
     prompt_usr = f"Topic: {req.topic}, Language: {req.language}, Focus Misconception: {req.target_misconception or 'General'}"
-    draft_text, route, latency_ms = generate_with_fallback(prompt_sys, prompt_usr)
+    draft_text, route, latency_ms = generate_with_fallback(
+        prompt_sys,
+        prompt_usr,
+        max_tokens=500,
+        groq_timeout=12.0,
+        language=req.language,
+    )
 
     conn = get_conn()
     cur = conn.cursor()

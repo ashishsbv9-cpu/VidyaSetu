@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { InteractiveVisual } from "../components/InteractiveVisual";
 import type {
   AuditDecision,
   Language,
@@ -158,6 +159,7 @@ export function TeacherPage() {
             >
               <option value="en">English</option>
               <option value="hi">Hindi (हिंदी)</option>
+              <option value="kn">Kannada (ಕನ್ನಡ)</option>
             </select>
             <button
               onClick={handleDraftWorksheet}
@@ -324,6 +326,13 @@ export function TeacherPage() {
                     />
                   ) : (
                     <p style={{ margin: 0, fontSize: "0.9rem" }}>{exp.text}</p>
+                  )}
+
+                  {exp.visual_spec && (
+                    <InteractiveVisual
+                      spec={exp.visual_spec}
+                      language={exp.language}
+                    />
                   )}
 
                   <div className="row">

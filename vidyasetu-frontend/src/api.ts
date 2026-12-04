@@ -69,7 +69,12 @@ export const api = {
     question_id: number,
     misconception_id: string,
     language: Language,
-    syllabus_file?: string
+    syllabus_file?: string,
+    options?: {
+      source_filename?: string;
+      chunk_id?: number;
+      context_text?: string;
+    }
   ) =>
     request<TutorResponse>("/api/tutor/explain", {
       method: "POST",
@@ -80,6 +85,9 @@ export const api = {
         misconception_id,
         language,
         syllabus_file,
+        source_filename: options?.source_filename || syllabus_file,
+        chunk_id: options?.chunk_id,
+        context_text: options?.context_text,
       }),
     }),
 
@@ -87,7 +95,11 @@ export const api = {
     student_id: string,
     syllabus_file: string,
     question: string,
-    language: AnswerLanguage
+    language: AnswerLanguage,
+    options?: {
+      chunk_id?: number;
+      context_text?: string;
+    }
   ) =>
     request<StudentAskResponse>("/api/student/ask", {
       method: "POST",
@@ -97,6 +109,8 @@ export const api = {
         syllabus_file,
         question,
         language,
+        chunk_id: options?.chunk_id,
+        context_text: options?.context_text,
       }),
     }),
 

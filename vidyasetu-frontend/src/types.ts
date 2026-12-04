@@ -1,5 +1,50 @@
-export type Language = "en" | "hi";
-export type AnswerLanguage = "en" | "hi" | "kn";
+export type Language = "en" | "hi" | "kn";
+export type AnswerLanguage = Language;
+
+export interface LocalizedText {
+  en: string;
+  hi: string;
+  kn: string;
+}
+
+export interface VisualBarItem {
+  label: LocalizedText;
+  value: number;
+  unit: string;
+  color?: string | null;
+}
+
+export type VisualTemplate =
+  | "fraction_compare"
+  | "fraction_add"
+  | "mixed_number"
+  | "bar_breakdown"
+  | "process_transfer";
+
+export interface VisualSpec {
+  template: VisualTemplate;
+  title: LocalizedText;
+  caption: LocalizedText;
+  left_numerator?: number | null;
+  left_denominator?: number | null;
+  right_numerator?: number | null;
+  right_denominator?: number | null;
+  add_a_num?: number | null;
+  add_a_den?: number | null;
+  add_b_num?: number | null;
+  add_b_den?: number | null;
+  common_denominator?: number | null;
+  result_num?: number | null;
+  whole_units?: number | null;
+  part_numerator?: number | null;
+  part_denominator?: number | null;
+  unit_name?: LocalizedText | null;
+  bars?: VisualBarItem[];
+  from_node?: LocalizedText | null;
+  to_node?: LocalizedText | null;
+  transfer_label?: LocalizedText | null;
+  steps?: LocalizedText[];
+}
 
 export interface Student {
   id: string;
@@ -62,6 +107,7 @@ export interface TutorResponse {
   route: string;
   latency_ms: number;
   cache_hit: boolean;
+  visual_spec?: VisualSpec | null;
 }
 
 export interface StudentAskResponse {
@@ -71,6 +117,7 @@ export interface StudentAskResponse {
   language: AnswerLanguage;
   route: string;
   latency_ms: number;
+  visual_spec?: VisualSpec | null;
 }
 
 export interface StudentResult {
@@ -97,6 +144,7 @@ export interface PendingExplanation {
   text: string;
   citation: string;
   status: string;
+  visual_spec?: VisualSpec | null;
 }
 
 export interface PendingWorksheet {

@@ -1,11 +1,57 @@
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
+LanguageCode = Literal["en", "hi", "kn"]
+
+
+class LocalizedText(BaseModel):
+    en: str
+    hi: str = ""
+    kn: str = ""
+
+
+class VisualBarItem(BaseModel):
+    label: LocalizedText
+    value: float
+    unit: str = "%"
+    color: Optional[str] = None
+
+
+class VisualSpec(BaseModel):
+    template: Literal[
+        "fraction_compare",
+        "fraction_add",
+        "mixed_number",
+        "bar_breakdown",
+        "process_transfer",
+    ]
+    title: LocalizedText
+    caption: LocalizedText
+    left_numerator: Optional[int] = None
+    left_denominator: Optional[int] = None
+    right_numerator: Optional[int] = None
+    right_denominator: Optional[int] = None
+    add_a_num: Optional[int] = None
+    add_a_den: Optional[int] = None
+    add_b_num: Optional[int] = None
+    add_b_den: Optional[int] = None
+    common_denominator: Optional[int] = None
+    result_num: Optional[int] = None
+    whole_units: Optional[int] = None
+    part_numerator: Optional[int] = None
+    part_denominator: Optional[int] = None
+    unit_name: Optional[LocalizedText] = None
+    bars: list[VisualBarItem] = Field(default_factory=list)
+    from_node: Optional[LocalizedText] = None
+    to_node: Optional[LocalizedText] = None
+    transfer_label: Optional[LocalizedText] = None
+    steps: list[LocalizedText] = Field(default_factory=list)
+
 
 class SessionStartRequest(BaseModel):
     student_id: str
     phase: Literal["pre", "post"]
-    language: Literal["en", "hi"] = "en"
+    language: LanguageCode = "en"
     syllabus_file: Optional[str] = None
 
 
@@ -21,13 +67,26 @@ class TutorExplainRequest(BaseModel):
     student_id: str
     question_id: Optional[int] = None
     misconception_id: str
-    language: Literal["en", "hi"] = "en"
+    language: LanguageCode = "en"
     syllabus_file: Optional[str] = None
+    source_filename: Optional[str] = None
+    chunk_id: Optional[int] = None
+    context_text: Optional[str] = None
+
+
+class TutorExplainResponse(BaseModel):
+    explanation: str
+    citation: str
+    chunk_id: Optional[int] = None
+    route: str
+    latency_ms: int
+    cache_hit: bool
+    visual_spec: Optional[VisualSpec] = None
 
 
 class WorksheetDraftRequest(BaseModel):
     topic: str = "Class 6 Mathematics - Fractions"
-    language: Literal["en", "hi"] = "en"
+    language: LanguageCode = "en"
     target_misconception: Optional[str] = None
 
 
@@ -43,4 +102,16 @@ class StudentAskRequest(BaseModel):
     student_id: str = "student"
     syllabus_file: str
     question: str = Field(min_length=2, max_length=1000)
-    language: Literal["en", "hi", "kn"] = "en"
+    language: LanguageCode = "en"
+    chunk_id: Optional[int] = None
+    context_text: Optional[str] = None
+
+
+class StudentAskResponse(BaseModel):
+    answer: str
+    citation: str
+    syllabus_file: str
+    language: LanguageCode
+    route: str
+    latency_ms: int
+    visual_spec: Optional[VisualSpec] = None

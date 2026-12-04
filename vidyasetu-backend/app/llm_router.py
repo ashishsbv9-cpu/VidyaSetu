@@ -1,23 +1,52 @@
 import os
 import time
+from pathlib import Path
 from typing import Tuple
 import httpx
 from groq import Groq
 from dotenv import load_dotenv
 
-load_dotenv()
+_ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+load_dotenv(dotenv_path=_ENV_PATH)
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip()
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:latest").strip()
-OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "90.0"))
+OLLAMA_TIMEOUT_SECONDS = float(os.getenv("OLLAMA_TIMEOUT_SECONDS", "120.0"))
 
 _STATUS_CACHE: dict = {
     "checked_at": 0.0,
     "online": False,
 }
 _RESPONSE_CACHE: dict[tuple, str] = {}
+_VISUAL_CACHE: dict[tuple, dict] = {}
+
+
+def _is_reasoning_groq_model(model_name: str) -> bool:
+    lowered = model_name.lower()
+    return any(tag in lowered for tag in ("gpt-oss", "qwen3", "r1"))
+
+
+def _groq_request_kwargs(
+    model_name: str,
+    messages: list[dict],
+    max_tokens: int,
+    temperature: float,
+    json_mode: bool,
+) -> dict:
+    effective_max_tokens = max(max_tokens, 900) if _is_reasoning_groq_model(model_name) else max_tokens
+    kwargs: dict = {
+        "model": model_name,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": effective_max_tokens,
+    }
+    if "gpt-oss" in model_name.lower():
+        kwargs["reasoning_effort"] = "low"
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+    return kwargs
 
 
 def get_router_status(force_check: bool = False) -> dict:
@@ -25,7 +54,7 @@ def get_router_status(force_check: bool = False) -> dict:
     if not force_check and (now - _STATUS_CACHE["checked_at"]) < 20.0:
         return {
             "online": _STATUS_CACHE["online"],
-            "badge": "Online" if _STATUS_CACHE["online"] else "Offline (Local AI)",
+            "badge": "Online (Groq)" if _STATUS_CACHE["online"] else "Offline (Local AI)",
             "cached": True,
             "groq_model": GROQ_MODEL,
             "ollama_model": OLLAMA_MODEL,
@@ -34,12 +63,15 @@ def get_router_status(force_check: bool = False) -> dict:
     online = False
     if GROQ_API_KEY:
         try:
-            client = Groq(api_key=GROQ_API_KEY, timeout=2.5, max_retries=0)
-            resp = client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[{"role": "user", "content": "ping"}],
-                max_tokens=1,
-            )
+            client = Groq(api_key=GROQ_API_KEY, timeout=5.0, max_retries=0)
+            kwargs: dict = {
+                "model": GROQ_MODEL,
+                "messages": [{"role": "user", "content": "ping"}],
+                "max_tokens": 32,
+            }
+            if "gpt-oss" in GROQ_MODEL.lower():
+                kwargs["reasoning_effort"] = "low"
+            resp = client.chat.completions.create(**kwargs)
             online = bool(resp.choices)
         except Exception:
             online = False
@@ -48,7 +80,7 @@ def get_router_status(force_check: bool = False) -> dict:
     _STATUS_CACHE["online"] = online
     return {
         "online": online,
-        "badge": "Online" if online else "Offline (Local AI)",
+        "badge": "Online (Groq)" if online else "Offline (Local AI)",
         "cached": False,
         "groq_model": GROQ_MODEL,
         "ollama_model": OLLAMA_MODEL,
@@ -63,14 +95,24 @@ def set_cached_explanation(cache_key: tuple, text: str) -> None:
     _RESPONSE_CACHE[cache_key] = text
 
 
-def _offline_guidance_fallback(system_prompt: str) -> str:
-    is_kannada = ("Kannada" in system_prompt) or ("ಕನ್ನಡ" in system_prompt)
+def get_cached_visual(cache_key: tuple) -> dict | None:
+    return _VISUAL_CACHE.get(cache_key)
+
+
+def set_cached_visual(cache_key: tuple, spec: dict | None) -> None:
+    if spec is not None:
+        _VISUAL_CACHE[cache_key] = spec
+
+
+def _offline_guidance_fallback(system_prompt: str, language: str = "") -> str:
+    lang = language.lower().strip()
+    is_kannada = lang == "kn" or ("Kannada" in system_prompt) or ("ಕನ್ನಡ" in system_prompt)
     if is_kannada:
         return (
             "ಸ್ಥಳೀಯ AI ಪ್ರತಿಕ್ರಿಯಿಸಲು ಹೆಚ್ಚು ಸಮಯ ತೆಗೆದುಕೊಂಡಿತು ಅಥವಾ ಲಭ್ಯವಿಲ್ಲ. "
             "ದಯವಿಟ್ಟು ಆಯ್ಕೆ ಮಾಡಿದ ಪಠ್ಯದ ಮುಖ್ಯ ಅಂಶಗಳನ್ನು ಹಂತ ಹಂತವಾಗಿ ಓದಿ ಮತ್ತು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ."
         )
-    is_hindi = ("Hindi" in system_prompt) or ("हिन्दी" in system_prompt) or ("हिंदी" in system_prompt)
+    is_hindi = lang == "hi" or ("Hindi" in system_prompt) or ("हिन्दी" in system_prompt) or ("हिंदी" in system_prompt)
     if is_hindi:
         return (
             "स्थानीय एआई को उत्तर देने में अधिक समय लगा या वह उपलब्ध नहीं है। "
@@ -88,30 +130,36 @@ def generate_with_fallback(
     system_prompt: str,
     user_prompt: str,
     max_tokens: int = 220,
-    groq_timeout: float = 5.0,
+    groq_timeout: float = 12.0,
     json_mode: bool = False,
+    language: str = "en",
+    temperature: float = 0.2,
 ) -> Tuple[str, str, int]:
     """
     Returns (response_text, route_label, latency_ms).
-    Tries Groq first; falls back to local Ollama and never raises 500 on failure.
+    1st priority: Groq cloud model. Falls back to local Ollama on error/timeout/empty response.
     """
     start = time.monotonic()
-    status = get_router_status()
 
-    if status["online"] and GROQ_API_KEY:
+    if GROQ_API_KEY:
         try:
-            client = Groq(api_key=GROQ_API_KEY, timeout=groq_timeout, max_retries=0)
-            completion = client.chat.completions.create(
-                model=GROQ_MODEL,
-                messages=[
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                temperature=0.2,
+            client = Groq(api_key=GROQ_API_KEY, timeout=max(groq_timeout, 8.0), max_retries=0)
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ]
+            kwargs = _groq_request_kwargs(
+                GROQ_MODEL,
+                messages,
                 max_tokens=max_tokens,
+                temperature=temperature,
+                json_mode=json_mode,
             )
+            completion = client.chat.completions.create(**kwargs)
             content = (completion.choices[0].message.content or "").strip()
             if content:
+                _STATUS_CACHE["checked_at"] = time.monotonic()
+                _STATUS_CACHE["online"] = True
                 latency_ms = int((time.monotonic() - start) * 1000)
                 return content, f"groq:{GROQ_MODEL}", latency_ms
         except Exception:
@@ -119,6 +167,7 @@ def generate_with_fallback(
             _STATUS_CACHE["online"] = False
 
     try:
+        ollama_max_tokens = max(max_tokens, 420) if language in ("hi", "kn") else max_tokens
         payload = {
             "model": OLLAMA_MODEL,
             "messages": [
@@ -126,9 +175,10 @@ def generate_with_fallback(
                 {"role": "user", "content": user_prompt},
             ],
             "stream": False,
+            "keep_alive": "10m",
             "options": {
-                "temperature": 0.2,
-                "num_predict": max_tokens,
+                "temperature": temperature,
+                "num_predict": ollama_max_tokens,
             },
         }
         if json_mode:
@@ -143,14 +193,14 @@ def generate_with_fallback(
     except Exception as exc:
         latency_ms = int((time.monotonic() - start) * 1000)
         return (
-            _offline_guidance_fallback(system_prompt),
+            _offline_guidance_fallback(system_prompt, language=language),
             f"offline_fallback({type(exc).__name__})",
             latency_ms,
         )
 
     latency_ms = int((time.monotonic() - start) * 1000)
     return (
-        _offline_guidance_fallback(system_prompt),
+        _offline_guidance_fallback(system_prompt, language=language),
         f"offline_fallback(empty_response:{OLLAMA_MODEL})",
         latency_ms,
     )

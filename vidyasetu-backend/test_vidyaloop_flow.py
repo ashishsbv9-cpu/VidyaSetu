@@ -92,16 +92,79 @@ def run_full_flow() -> None:
                 },
             ),
             200,
-            "tutor explain",
+            "tutor explain M1 hi",
         )
         assert tutor_res["explanation"].strip()
         assert tutor_res["citation"].strip()
+        assert tutor_res["visual_spec"] is not None
+        assert tutor_res["visual_spec"]["template"] == "fraction_add"
         print(
             "3. Tutor explanation route:",
             tutor_res["route"],
             "| citation:",
             tutor_res["citation"],
+            "| visual:",
+            tutor_res["visual_spec"]["template"],
         )
+
+        # Verify M2 and M3 visual_spec across en and kn, plus uploaded .txt syllabus visual_spec
+        for misc_id, lang, expected_tpl in [
+            ("M2", "en", "fraction_compare"),
+            ("M3", "kn", "mixed_number"),
+        ]:
+            v_res = assert_status(
+                client.post(
+                    "/api/tutor/explain",
+                    json={
+                        "student_id": "asha",
+                        "misconception_id": misc_id,
+                        "language": lang,
+                    },
+                ),
+                200,
+                f"tutor explain {misc_id} {lang}",
+            )
+            assert v_res["visual_spec"] is not None
+            assert v_res["visual_spec"]["template"] == expected_tpl
+            assert v_res["visual_spec"]["title"][lang].strip()
+
+        txt_tutor_res = assert_status(
+            client.post(
+                "/api/tutor/explain",
+                json={
+                    "student_id": "asha",
+                    "misconception_id": "M1",
+                    "language": "kn",
+                    "source_filename": "fractions_notes.txt",
+                },
+            ),
+            200,
+            "tutor explain uploaded txt kn",
+        )
+        assert txt_tutor_res["visual_spec"] is not None
+        assert txt_tutor_res["visual_spec"]["template"] in (
+            "bar_breakdown",
+            "process_transfer",
+            "fraction_compare",
+            "fraction_add",
+            "mixed_number",
+        )
+
+        ask_res = assert_status(
+            client.post(
+                "/api/student/ask",
+                json={
+                    "student_id": "asha",
+                    "syllabus_file": "fractions_notes.txt",
+                    "question": "Why is 1/8 smaller than 1/4?",
+                    "language": "kn",
+                },
+            ),
+            200,
+            "student ask uploaded txt kn",
+        )
+        assert ask_res["answer"].strip()
+        assert ask_res["visual_spec"] is not None
 
         # Use a unique student_id per run or check after answering post-test questions
         post_start = assert_status(
