@@ -1,0 +1,36 @@
+from typing import Literal, Optional
+from pydantic import BaseModel, Field
+
+
+class SessionStartRequest(BaseModel):
+    student_id: str
+    phase: Literal["pre", "post"]
+    language: Literal["en", "hi"] = "en"
+
+
+class AnswerRequest(BaseModel):
+    session_id: int
+    question_id: int
+    chosen_option_index: int = Field(ge=0, le=3)
+    hints_used: int = Field(default=0, ge=0)
+
+
+class TutorExplainRequest(BaseModel):
+    student_id: str
+    question_id: Optional[int] = None
+    misconception_id: str
+    language: Literal["en", "hi"] = "en"
+
+
+class WorksheetDraftRequest(BaseModel):
+    topic: str = "Class 6 Mathematics - Fractions"
+    language: Literal["en", "hi"] = "en"
+    target_misconception: Optional[str] = None
+
+
+class ApproveRequest(BaseModel):
+    target_type: Literal["explanation", "worksheet"]
+    target_id: int
+    action: Literal["approved", "rejected", "edited"]
+    edited_text: Optional[str] = None
+    teacher_note: str = ""

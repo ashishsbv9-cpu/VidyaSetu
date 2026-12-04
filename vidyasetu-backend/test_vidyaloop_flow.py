@@ -1,0 +1,181 @@
+import io
+import httpx
+
+BASE_URL = "http://127.0.0.1:8000"
+
+
+def assert_status(resp: httpx.Response, expected: int = 200, context: str = "") -> dict:
+    if resp.status_code != expected:
+        raise AssertionError(
+            f"[{context}] Expected HTTP {expected}, got {resp.status_code}: {resp.text}"
+        )
+    return resp.json()
+
+
+def run_full_flow() -> None:
+    sample_txt = (
+        "Class 6 Mathematics - Fractions (NCERT Aligned)\n\n"
+        "Adding fractions with different denominators requires finding equal parts first "
+        "rather than adding numerators and denominators directly.\n\n"
+        "When comparing unit fractions like 1/4 and 1/8, dividing one roti into 8 equal "
+        "pieces makes each piece smaller than dividing the same roti into 4 equal pieces.\n\n"
+        "A mixed fraction such as 2 1/2 means 2 whole items plus 1/2 item."
+    )
+
+    with httpx.Client(base_url=BASE_URL, timeout=120.0) as client:
+        health = assert_status(
+            client.get("/api/health/llm", params={"force": "true"}),
+            200,
+            "initial health check",
+        )
+        print("0. Router health:", health)
+
+        files = {
+            "file": (
+                "fractions_notes.txt",
+                io.BytesIO(sample_txt.encode("utf-8")),
+                "text/plain",
+            )
+        }
+        data = {"topic": "Class 6 Mathematics - Fractions"}
+        upload_res = assert_status(
+            client.post("/teacher/upload-txt", files=files, data=data),
+            200,
+            "teacher upload txt",
+        )
+        assert upload_res["status"] == "uploaded"
+        assert upload_res["chunks_created"] >= 1
+        print("1. Uploaded TXT:", upload_res)
+
+        pre_start = assert_status(
+            client.post(
+                "/api/session/start",
+                json={"student_id": "asha", "phase": "pre", "language": "hi"},
+            ),
+            200,
+            "start pre-test",
+        )
+        pre_session_id = pre_start["session_id"]
+        first_q = pre_start["questions"][0]
+
+        pre_ans = assert_status(
+            client.post(
+                "/api/answer",
+                json={
+                    "session_id": pre_session_id,
+                    "question_id": first_q["id"],
+                    "chosen_option_index": 0,
+                    "hints_used": 1,
+                },
+            ),
+            200,
+            "submit pre-test answer",
+        )
+        assert pre_ans["diagnosis"]["correct"] is False
+        assert pre_ans["diagnosis"]["misconception_id"] == "M1"
+        assert "why_this_question" in pre_ans["next_item"]
+        print(
+            "2. Pre-test diagnosis & next item:",
+            pre_ans["diagnosis"],
+            "->",
+            pre_ans["next_item"]["tier"],
+        )
+
+        tutor_res = assert_status(
+            client.post(
+                "/api/tutor/explain",
+                json={
+                    "student_id": "asha",
+                    "question_id": first_q["id"],
+                    "misconception_id": "M1",
+                    "language": "hi",
+                },
+            ),
+            200,
+            "tutor explain",
+        )
+        assert tutor_res["explanation"].strip()
+        assert tutor_res["citation"].strip()
+        print(
+            "3. Tutor explanation route:",
+            tutor_res["route"],
+            "| citation:",
+            tutor_res["citation"],
+        )
+
+        # Use a unique student_id per run or check after answering post-test questions
+        post_start = assert_status(
+            client.post(
+                "/api/session/start",
+                json={"student_id": "asha", "phase": "post", "language": "hi"},
+            ),
+            200,
+            "start post-test",
+        )
+        post_session_id = post_start["session_id"]
+        post_questions = post_start["questions"]
+
+        for pq in post_questions:
+            post_ans = assert_status(
+                client.post(
+                    "/api/answer",
+                    json={
+                        "session_id": post_session_id,
+                        "question_id": pq["id"],
+                        "chosen_option_index": 1,
+                        "hints_used": 0,
+                    },
+                ),
+                200,
+                "submit post-test answer",
+            )
+            assert post_ans["diagnosis"]["correct"] is True
+
+        result_res = assert_status(
+            client.get("/api/result/asha"),
+            200,
+            "student before/after result",
+        )
+        print("4. Pre/Post mastery delta:", result_res)
+        assert result_res["post_score"] > result_res["pre_score"]
+        assert result_res["delta"] > 0
+        print("4. Pre/Post mastery delta:", result_res)
+
+        summary_res = assert_status(
+            client.get("/api/teacher/summary"),
+            200,
+            "teacher summary",
+        )
+        pending_exps = summary_res["approval_queue"]["explanations"]
+        assert len(pending_exps) >= 1
+        target_exp_id = pending_exps[0]["id"]
+
+        approve_res = assert_status(
+            client.post(
+                "/api/teacher/approve",
+                json={
+                    "target_type": "explanation",
+                    "target_id": target_exp_id,
+                    "action": "approved",
+                    "teacher_note": "Verified Hindi roti analogy.",
+                },
+            ),
+            200,
+            "teacher approve explanation",
+        )
+        assert approve_res["status"] == "approved"
+        print("5. Teacher approved explanation ID:", target_exp_id)
+
+        audit_res = assert_status(
+            client.get("/api/audit", params={"student_id": "asha"}),
+            200,
+            "audit log check",
+        )
+        routes_seen = [d["route"] for d in audit_res["decisions"]]
+        print("6. Recent routes in audit log for 'asha':", routes_seen)
+
+    print("\nALL FLOW CHECKS PASSED SUCCESSFULLY.")
+
+
+if __name__ == "__main__":
+    run_full_flow()

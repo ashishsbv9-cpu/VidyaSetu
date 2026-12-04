@@ -1,0 +1,113 @@
+export type Language = "en" | "hi";
+
+export interface Student {
+  id: string;
+  display_name: string;
+  avatar: string;
+  language: Language;
+}
+
+export interface Question {
+  id: number;
+  concept_id: string;
+  tier: "Easy" | "Medium" | "Hard" | string;
+  prompt: string;
+  options: string[];
+}
+
+export interface SessionStartResponse {
+  session_id: number;
+  student_id: string;
+  phase: "pre" | "post";
+  questions: Question[];
+}
+
+export interface Diagnosis {
+  correct: boolean;
+  misconception_id: string | null;
+  error_type: string;
+  rationale: string;
+}
+
+export interface NextItem {
+  rule: string;
+  tier: string;
+  why_this_question: string;
+  hints_remaining: number;
+  question: Question;
+}
+
+export interface AnswerResponse {
+  diagnosis: Diagnosis;
+  updated_score: number;
+  next_item: NextItem;
+}
+
+export interface TutorResponse {
+  explanation: string;
+  citation: string;
+  chunk_id: number | null;
+  route: string;
+  latency_ms: number;
+  cache_hit: boolean;
+}
+
+export interface StudentResult {
+  student_id: string;
+  pre_score: number;
+  post_score: number;
+  delta: number;
+}
+
+export interface HealthStatus {
+  online: boolean;
+  badge: string;
+  cached: boolean;
+  groq_model: string;
+  ollama_model: string;
+}
+
+export interface PendingExplanation {
+  id: number;
+  student_id: string;
+  misconception_id: string;
+  language: Language;
+  text: string;
+  citation: string;
+  status: string;
+}
+
+export interface PendingWorksheet {
+  id: number;
+  topic: string;
+  items_json: string;
+  status: string;
+}
+
+export interface TeacherSummary {
+  class_summary: string;
+  misconception_chart: Record<string, number>;
+  student_deltas: Array<{
+    student_id: string;
+    name: string;
+    pre_score: number | null;
+    post_score: number | null;
+    delta: number | null;
+  }>;
+  approval_queue: {
+    explanations: PendingExplanation[];
+    worksheets: PendingWorksheet[];
+  };
+}
+
+export interface AuditDecision {
+  id: number;
+  student_id: string;
+  step: string;
+  rule_or_model: string;
+  input_summary: string;
+  output_summary: string;
+  route: string;
+  latency_ms: number;
+  ts: string;
+}

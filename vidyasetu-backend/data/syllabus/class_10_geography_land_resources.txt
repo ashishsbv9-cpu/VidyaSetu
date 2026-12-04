@@ -1,0 +1,84 @@
+CLASS 10 GEOGRAPHY (NCERT - CONTEMPORARY INDIA II)
+CHAPTER 1: RESOURCES AND DEVELOPMENT
+TOPIC: LAND RESOURCES IN INDIA
+
+======================================================================
+1. INTRODUCTION TO LAND RESOURCES
+======================================================================
+Land is a natural resource of utmost importance. We live on land, perform our economic activities on it, and use it in different ways. It supports natural vegetation, wildlife, human life, economic activities, transport, and communication systems.
+
+However, land is an asset of finite magnitude. Therefore, it is important to use the available land for various purposes with careful planning.
+
+======================================================================
+2. RELIEF FEATURES OF INDIA (LAND DISTRIBUTION)
+======================================================================
+India has land under a variety of relief features, namely mountains, plateaus, plains, and islands:
+
+* Plains (43%): Provide facilities for agriculture and industry.
+* Mountains (30%): Ensure perennial flow of some rivers, provide facilities for tourism, and offer ecological aspects.
+* Plateaus (27%): Possess rich reserves of minerals, fossil fuels, and forests.
+
+======================================================================
+3. LAND UTILISATION
+======================================================================
+Land resources are used for the following purposes:
+
+1. Forests
+2. Land not available for cultivation:
+   a) Barren and waste land
+   b) Land put to non-agricultural uses (e.g., buildings, roads, factories)
+3. Other uncultivated land (excluding fallow land):
+   a) Permanent pastures and grazing land
+   b) Land under miscellaneous tree crops groves (not included in net sown area)
+   c) Culturable waste land (left uncultivated for more than 5 agricultural years)
+4. Fallow lands:
+   a) Current fallow (left without cultivation for one or less than one agricultural year)
+   b) Other than current fallow (left uncultivated for the past 1 to 5 agricultural years)
+5. Net Sown Area (NSA):
+   - The physical extent of land on which crops are sown and harvested is known as net sown area.
+   - Gross Cropped Area: Area sown more than once in an agricultural year plus net sown area.
+
+======================================================================
+4. LAND USE PATTERN IN INDIA
+======================================================================
+The use of land is determined both by physical factors (topography, climate, soil types) as well as human factors (population density, technological capability, culture, and traditions).
+
+Key Facts about India's Land Use Data:
+* Total geographical area of India is 3.28 million sq km.
+* Land use data is available only for 93% of the total geographical area because land use reporting for most of the north-east states (except Assam) has not been done fully, and some areas of Jammu and Kashmir occupied by Pakistan and China have not been surveyed.
+* Permanent Pastures: The land under permanent pasture has decreased, putting immense pressure on feeding India's huge cattle population.
+* Net Sown Area Pattern:
+  - High NSA (over 80% of total area): Punjab and Haryana (due to fertile alluvial soil and irrigation facilities).
+  - Low NSA (less than 10%): Arunachal Pradesh, Mizoram, Manipur, and Andaman & Nicobar Islands (due to hilly terrain and dense forests).
+* Forest Area: Far lower than the desired 33% of geographical area outlined in the National Forest Policy (1952), which is essential for maintaining ecological balance.
+
+======================================================================
+5. LAND DEGRADATION AND CONSERVATION MEASURES
+======================================================================
+Continuous use of land over a long period of time without taking appropriate measures to conserve and manage it has resulted in land degradation.
+
+Causes of Land Degradation (Region-wise):
+1. Mining and Quarrying: Mining sites are abandoned after excavation work is complete, leaving deep scars and traces of over-burdening.
+   - States affected: Jharkhand, Chhattisgarh, Madhya Pradesh, and Odisha (deforestation due to mining).
+2. Overgrazing:
+   - States affected: Gujarat, Rajasthan, Madhya Pradesh, and Maharashtra.
+3. Over-irrigation: Responsible for land degradation due to waterlogging, leading to an increase in salinity and alkalinity in the soil.
+   - States affected: Punjab, Haryana, and western Uttar Pradesh.
+4. Industrial Effluents and Mineral Processing: Grinding of limestone for the cement industry and calcite/soapstone for the ceramic industry generates huge quantities of dust in the atmosphere, which retards the process of infiltration of water into the soil.
+
+Conservation Measures:
+* Afforestation and proper management of grazing.
+* Planting of shelter belts of plants.
+* Control on overgrazing.
+* Stabilisation of sand dunes by growing thorny bushes (in arid areas).
+* Proper management of waste lands.
+* Control of mining activities.
+* Proper discharge and disposal of industrial effluents and wastes after treatment.
+
+======================================================================
+6. QUICK REVISION QUESTIONS (EXAM PRACTICE)
+======================================================================
+Q1. Distinguish between Net Sown Area and Gross Cropped Area.
+Q2. Explain any three human activities responsible for land degradation in India with state examples.
+Q3. Suggest four measures to solve the problem of land degradation in India.
+Q4. Why is the Net Sown Area high in Punjab and Haryana but very low in Arunachal Pradesh?
