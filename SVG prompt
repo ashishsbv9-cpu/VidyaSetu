@@ -1,0 +1,28 @@
+Add interactive, animated programmatic SVG visual aids to VidyaSetu's grounded tutor so students see visual explanations alongside text in both English and Hindi, while staying 100% offline-compatible and Low-Data friendly.
+
+Requirements:
+
+1. Backend (`vidyasetu-backend`):
+   - Define a `VisualSpec` schema in `app/schemas.py` supporting deterministic templates:
+     - `fraction_compare` (comparing slices like 1/4 vs 1/8 with interactive slice slider)
+     - `fraction_add` (showing how unlike denominators split into equal parts, e.g., 1/2 + 1/3 -> 5/6)
+     - `mixed_number` (whole units + fraction part, e.g., 2 1/2 rotis/laddoos)
+     - `bar_breakdown` (percentage bars/charts for uploaded syllabus topics like Geography relief features)
+     - `process_transfer` (animated 2-node transfer/cycle diagram for Science/Chemistry concepts like Redox or cycles)
+   - Update `build_tutor_explanation` in `app/tutor.py` to return a `visual_spec` object in `/api/tutor/explain` responses:
+     - Use fast deterministic mappings for built-in misconceptions `M1`–`M5` (zero extra LLM latency, works offline).
+     - For custom uploaded `.txt` syllabus chunks (`uploaded_syllabus`), ask `generate_with_fallback` in `app/llm_router.py` for a compact JSON `visual_spec` (falling back cleanly to `null` or a simple `bar_breakdown` if parsing fails—never raise 500).
+   - Store `visual_spec_json` on the `explanations` table in `app/db.py` (with safe `ALTER TABLE` / migration if `data/vidyaloop.db` already exists).
+
+2. Frontend (`vidyasetu-frontend`):
+   - Update `TutorResponse` and `PendingExplanation` in `src/types.ts` to include `visual_spec`.
+   - Create `src/components/InteractiveVisual.tsx` that renders crisp, animated, clickable SVGs from `visual_spec`:
+     - Support English (`en`) and Hindi (`hi`) labels dynamically.
+     - Include interactive controls inside the SVG widget (e.g., slice stepper/slider for fractions, "Play / Reset" animation button for `process_transfer` and `fraction_add` split).
+     - Keep everything pure inline SVG + React state (no external image CDNs, minimal byte footprint for Low-Data Mode).
+   - Render `<InteractiveVisual />` inside the `.tutor-box` card in `src/pages/StudentPage.tsx` and also show a preview in the Teacher Approval Gate in `src/pages/TeacherPage.tsx`.
+
+3. Verification:
+   - Run the backend and verify `/api/tutor/explain` returns valid `visual_spec` for `M1`, `M2`, `M3` in both `en` and `hi`.
+   - Update or run `test_vidyaloop_flow.py` to assert `visual_spec` is present.
+   - Run `npm run build` and `npm run lint` in `vidyasetu-frontend` and fix any TypeScript or lint issues.
