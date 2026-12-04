@@ -1,6 +1,7 @@
 import re
+from pathlib import Path
 from typing import Optional
-from app.db import DEFAULT_SYLLABUS, get_conn
+from app.db import DEFAULT_SYLLABUS, SYLLABUS_DIR, get_conn
 from app.llm_router import (
     generate_with_fallback,
     get_cached_explanation,
@@ -152,4 +153,118 @@ def build_tutor_explanation(
         "route": route,
         "latency_ms": latency_ms,
         "cache_hit": False,
+    }
+
+
+LANG_LABELS = {
+    "en": "English",
+    "hi": "Hindi using Devanagari script (हिन्दी)",
+    "kn": "Kannada using Kannada script (ಕನ್ನಡ)",
+}
+
+
+def answer_student_question(
+    student_id: str,
+    syllabus_file: str,
+    question: str,
+    language: str = "en",
+) -> dict:
+    safe_file = DEFAULT_SYLLABUS if syllabus_file == DEFAULT_SYLLABUS else Path(syllabus_file).name
+
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM chunks WHERE enabled = 1 AND syllabus_file = ? ORDER BY page ASC, id ASC",
+        (safe_file,),
+    ).fetchall()
+    conn.close()
+
+    selected_chunks: list[dict] = []
+    if rows:
+        stopwords = {
+            "what", "when", "where", "which", "who", "whom", "whose", "why", "how",
+            "are", "was", "were", "have", "has", "had", "does", "did", "the", "and",
+            "for", "from", "with", "that", "this", "into", "about", "there", "their",
+            "they", "them", "these", "those", "will", "would", "can", "could",
+            "should", "mentioned", "text", "file", "provide", "under", "main",
+        }
+        query_tokens = {
+            w.lower()
+            for w in re.findall(r"[A-Za-z0-9]{3,}", question)
+            if w.lower() not in stopwords
+        }
+        scored = []
+        for r in rows:
+            d = dict(r)
+            chunk_tokens = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", d["text_en"])}
+            overlap = len(query_tokens & chunk_tokens) if query_tokens else 0
+            scored.append((overlap, d))
+
+        max_overlap = max(s[0] for s in scored)
+        if max_overlap > 0:
+            scored.sort(key=lambda x: (-x[0], x[1]["page"]))
+        # Pack top chunks up to ~2600 chars so prefill + Indic generation stay fast on local AI
+        total_chars = 0
+        for _, d in scored:
+            if total_chars + len(d["text_en"]) > 2600 and selected_chunks:
+                break
+            selected_chunks.append(d)
+            total_chars += len(d["text_en"])
+        selected_chunks.sort(key=lambda c: c["page"])
+    else:
+        txt_path = SYLLABUS_DIR / safe_file
+        if not txt_path.exists():
+            raise FileNotFoundError(f"Syllabus file '{safe_file}' not found.")
+        try:
+            raw_text = txt_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raw_text = txt_path.read_text(encoding="latin-1")
+        selected_chunks = [
+            {
+                "text_en": raw_text.strip()[:2600],
+                "text_hi": raw_text.strip()[:2600],
+                "source_label": f"Uploaded TXT: {safe_file}",
+                "page": 1,
+            }
+        ]
+
+    context_parts = []
+    pages = []
+    for ch in selected_chunks:
+        ch_text = ch["text_hi"] if (language == "hi" and ch.get("text_hi")) else ch["text_en"]
+        context_parts.append(f"[p. {ch['page']}] {ch_text}")
+        pages.append(str(ch["page"]))
+
+    source_label = selected_chunks[0]["source_label"]
+    citation = f"{source_label} (p. {', '.join(pages)})"
+    context_blob = "\n\n".join(context_parts)[:2800]
+
+    lang_instruction = LANG_LABELS.get(language, "English")
+    system_prompt = (
+        f"You are VidyaSetu, a helpful school tutor for Indian students. "
+        f"You MUST write your entire answer in {lang_instruction}. "
+        "Answer the student's question strictly using ONLY the provided syllabus excerpts. "
+        "Be clear, concise (2-3 short sentences), and helpful. "
+        f"If the excerpts do not contain the answer, clearly say so in {lang_instruction}."
+    )
+    user_prompt = (
+        f"Selected File: {safe_file}\n"
+        f"Syllabus Excerpts:\n{context_blob}\n\n"
+        f"Student Question: {question.strip()}\n"
+        f"Answer in {lang_instruction}:"
+    )
+
+    answer_text, route, latency_ms = generate_with_fallback(
+        system_prompt,
+        user_prompt,
+        max_tokens=240,
+        groq_timeout=10.0,
+    )
+
+    return {
+        "answer": answer_text,
+        "citation": citation,
+        "syllabus_file": safe_file,
+        "language": language,
+        "route": route,
+        "latency_ms": latency_ms,
     }

@@ -37,3 +37,10 @@ class ApproveRequest(BaseModel):
     action: Literal["approved", "rejected", "edited"]
     edited_text: Optional[str] = None
     teacher_note: str = ""
+
+
+class StudentAskRequest(BaseModel):
+    student_id: str = "student"
+    syllabus_file: str
+    question: str = Field(min_length=2, max_length=1000)
+    language: Literal["en", "hi", "kn"] = "en"

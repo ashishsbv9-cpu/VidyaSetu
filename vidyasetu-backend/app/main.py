@@ -17,10 +17,11 @@ from app.schemas import (
     AnswerRequest,
     ApproveRequest,
     SessionStartRequest,
+    StudentAskRequest,
     TutorExplainRequest,
     WorksheetDraftRequest,
 )
-from app.tutor import build_tutor_explanation
+from app.tutor import answer_student_question, build_tutor_explanation
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(title="VidyaLoop AI / VidyaSetu Backend")
@@ -228,6 +229,30 @@ def tutor_explain(req: TutorExplainRequest):
         rule_or_model=res["route"],
         input_summary=f"misc={req.misconception_id}, lang={req.language}, q={req.question_id}",
         output_summary=f"citation={res['citation']}, cached={res['cache_hit']}",
+        route=res["route"],
+        latency_ms=res["latency_ms"],
+    )
+    return res
+
+
+@app.post("/api/student/ask")
+def student_ask_txt(req: StudentAskRequest):
+    try:
+        res = answer_student_question(
+            student_id=req.student_id,
+            syllabus_file=req.syllabus_file,
+            question=req.question,
+            language=req.language,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    log_decision(
+        student_id=req.student_id,
+        step="student_ask_txt",
+        rule_or_model=res["route"],
+        input_summary=f"file={res['syllabus_file']}, lang={req.language}, q={req.question[:80]}",
+        output_summary=f"citation={res['citation']}",
         route=res["route"],
         latency_ms=res["latency_ms"],
     )

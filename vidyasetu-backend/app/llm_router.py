@@ -64,6 +64,12 @@ def set_cached_explanation(cache_key: tuple, text: str) -> None:
 
 
 def _offline_guidance_fallback(system_prompt: str) -> str:
+    is_kannada = ("Kannada" in system_prompt) or ("ಕನ್ನಡ" in system_prompt)
+    if is_kannada:
+        return (
+            "ಸ್ಥಳೀಯ AI ಪ್ರತಿಕ್ರಿಯಿಸಲು ಹೆಚ್ಚು ಸಮಯ ತೆಗೆದುಕೊಂಡಿತು ಅಥವಾ ಲಭ್ಯವಿಲ್ಲ. "
+            "ದಯವಿಟ್ಟು ಆಯ್ಕೆ ಮಾಡಿದ ಪಠ್ಯದ ಮುಖ್ಯ ಅಂಶಗಳನ್ನು ಹಂತ ಹಂತವಾಗಿ ಓದಿ ಮತ್ತು ಮತ್ತೊಮ್ಮೆ ಪ್ರಯತ್ನಿಸಿ."
+        )
     is_hindi = ("Hindi" in system_prompt) or ("हिन्दी" in system_prompt) or ("हिंदी" in system_prompt)
     if is_hindi:
         return (
