@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Language, LocalizedText, VisualSpec } from "../types";
 
 interface InteractiveVisualProps {
@@ -11,7 +11,10 @@ const UI_TEXT: Record<
   {
     visualAid: string;
     play: string;
+    pause: string;
     reset: string;
+    prev: string;
+    next: string;
     splitParts: string;
     slices: string;
     whole: string;
@@ -21,12 +24,24 @@ const UI_TEXT: Record<
     equal: string;
     step: string;
     result: string;
+    highlightDiff: string;
+    showAll: string;
+    verdictLabel: string;
+    ruleLabel: string;
+    verified: string;
+    conflict: string;
+    focusKeyProof: string;
+    jumpAnswer: string;
+    keyEvidence: string;
   }
 > = {
   en: {
     visualAid: "INTERACTIVE VISUAL AID",
     play: "Play",
+    pause: "Pause",
     reset: "Reset",
+    prev: "Prev",
+    next: "Next",
     splitParts: "Split into Equal Parts",
     slices: "Right Slices",
     whole: "Wholes",
@@ -36,11 +51,23 @@ const UI_TEXT: Record<
     equal: "Both pieces are equal",
     step: "Step",
     result: "Combined",
+    highlightDiff: "Highlight Answer Proof",
+    showAll: "Show All Rows",
+    verdictLabel: "Justification",
+    ruleLabel: "Syllabus Rule",
+    verified: "VERIFIED ✓",
+    conflict: "MISMATCH ✗",
+    focusKeyProof: "Focus Key Proof",
+    jumpAnswer: "Jump to Answer",
+    keyEvidence: "Key Proof",
   },
   hi: {
     visualAid: "इंटरैक्टिव दृश्य सहायता",
     play: "चलाएँ",
+    pause: "रोकें",
     reset: "रीसेट",
+    prev: "पिछला",
+    next: "अगला",
     splitParts: "बराबर हिस्सों में बाँटें",
     slices: "दाएँ टुकड़े",
     whole: "पूरे",
@@ -50,11 +77,23 @@ const UI_TEXT: Record<
     equal: "दोनों बराबर हैं",
     step: "चरण",
     result: "कुल योग",
+    highlightDiff: "मुख्य प्रमाण दिखाएँ",
+    showAll: "सभी दिखाएँ",
+    verdictLabel: "तर्क व कारण",
+    ruleLabel: "पाठ नियम",
+    verified: "सही प्रमाण ✓",
+    conflict: "मेल नहीं ✗",
+    focusKeyProof: "मुख्य प्रमाण चुनें",
+    jumpAnswer: "उत्तर पर जाएँ",
+    keyEvidence: "मुख्य प्रमाण",
   },
   kn: {
     visualAid: "ಸಂವಾದಾತ್ಮಕ ದೃಶ್ಯ ಸಹಾಯ",
     play: "ಪ್ಲೇ ಮಾಡಿ",
+    pause: "ನಿಲ್ಲಿಸಿ",
     reset: "ರೀಸೆಟ್",
+    prev: "ಹಿಂದಿನ",
+    next: "ಮುಂದಿನ",
     splitParts: "ಸಮಾನ ಭಾಗಗಳಾಗಿ ವಿಭಜಿಸಿ",
     slices: "ಬಲ ಭಾಗಗಳು",
     whole: "ಪೂರ್ಣ",
@@ -64,12 +103,26 @@ const UI_TEXT: Record<
     equal: "ಎರಡೂ ಸಮಾನವಾಗಿವೆ",
     step: "ಹಂತ",
     result: "ಒಟ್ಟು",
+    highlightDiff: "ಉತ್ತರದ ಪುರಾವೆ ತೋರಿಸಿ",
+    showAll: "ಎಲ್ಲಾ ಸಾಲುಗಳು",
+    verdictLabel: "ಸಮರ್ಥನೆ",
+    ruleLabel: "ಪಠ್ಯ ನಿಯಮ",
+    verified: "ಸರಿಯಾದ ಪುರಾವೆ ✓",
+    conflict: "ಹೊಂದಿಕೆಯಾಗಲ್ಲ ✗",
+    focusKeyProof: "ಮುಖ್ಯ ಪುರಾವೆ ನೋಡಿ",
+    jumpAnswer: "ಉತ್ತರಕ್ಕೆ ಹೋಗಿ",
+    keyEvidence: "ಮುಖ್ಯ ಪುರಾವೆ",
   },
 };
 
 function pickText(lt: LocalizedText | null | undefined, lang: Language): string {
   if (!lt) return "";
   return lt[lang] || lt.en || lt.hi || lt.kn || "";
+}
+
+function truncateText(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  return `${text.slice(0, maxLen - 1)}…`;
 }
 
 function slicePath(
@@ -113,9 +166,9 @@ function PieCircle({
         cx={cx}
         cy={cy}
         r={r}
-        fill={safeNum >= 1 ? fillColor : "#f1f5f9"}
-        stroke="#334155"
-        strokeWidth={1.6}
+        fill={safeNum >= 1 ? fillColor : "#f8fafc"}
+        stroke="#0B1120"
+        strokeWidth={2}
       />
     );
   }
@@ -130,9 +183,9 @@ function PieCircle({
           <path
             key={idx}
             d={slicePath(cx, cy, r, a1, a2)}
-            fill={active ? fillColor : "#f8fafc"}
-            stroke="#334155"
-            strokeWidth={1.4}
+            fill={active ? fillColor : "#FFFDF5"}
+            stroke="#0B1120"
+            strokeWidth={1.8}
             style={{ transition: "fill 0.25s ease" }}
           />
         );
@@ -171,17 +224,17 @@ function FractionCompareVisual({
       <svg
         viewBox="0 0 360 138"
         width="100%"
-        style={{ maxWidth: "420px", display: "block" }}
+        style={{ maxWidth: "430px", display: "block" }}
         role="img"
         aria-label={pickText(spec.title, lang)}
       >
-        <PieCircle cx={90} cy={60} r={44} numerator={ln} denominator={ld} fillColor="#4f46e5" />
-        <text x={90} y={124} textAnchor="middle" fontSize="13" fontWeight="700" fill="#1e293b">
+        <PieCircle cx={90} cy={60} r={44} numerator={ln} denominator={ld} fillColor="#1D4ED8" />
+        <text x={90} y={124} textAnchor="middle" fontSize="13" fontWeight="800" fill="#0B1120">
           {ln}/{ld}
         </text>
 
-        <circle cx={180} cy={60} r={18} fill="#eef2ff" stroke="#c7d2fe" />
-        <text x={180} y={66} textAnchor="middle" fontSize="18" fontWeight="700" fill="#4f46e5">
+        <circle cx={180} cy={60} r={20} fill="#FACC15" stroke="#0B1120" strokeWidth={2.2} />
+        <text x={180} y={66} textAnchor="middle" fontSize="18" fontWeight="900" fill="#0B1120">
           {cmp}
         </text>
 
@@ -193,7 +246,7 @@ function FractionCompareVisual({
           denominator={rightDen}
           fillColor="#059669"
         />
-        <text x={270} y={124} textAnchor="middle" fontSize="13" fontWeight="700" fill="#1e293b">
+        <text x={270} y={124} textAnchor="middle" fontSize="13" fontWeight="800" fill="#0B1120">
           {Math.min(rn, rightDen)}/{rightDen}
         </text>
       </svg>
@@ -211,7 +264,7 @@ function FractionCompareVisual({
             onChange={(e) => setRightDen(Number(e.target.value))}
           />
         </label>
-        <span className="pill" style={{ background: "#fff" }}>
+        <span className="pill" style={{ background: "#FEF9C3" }}>
           {cmpText}
         </span>
         {rightDen !== initialRd && (
@@ -261,8 +314,7 @@ function FractionAddVisual({
         role="img"
         aria-label={pickText(spec.title, lang)}
       >
-        {/* First fraction bar */}
-        <text x={10} y={24} fontSize="12" fontWeight="700" fill="#1e293b">
+        <text x={10} y={24} fontSize="12" fontWeight="800" fill="#0B1120">
           {split ? `${aScaled}/${commonDen}` : `${an}/${ad}`}
         </text>
         {Array.from({ length: aCells }).map((_, i) => {
@@ -274,16 +326,15 @@ function FractionAddVisual({
               y={8}
               width={w}
               height={24}
-              fill={i < aFilled ? "#4f46e5" : "#f8fafc"}
-              stroke="#334155"
-              strokeWidth={1.2}
+              fill={i < aFilled ? "#1D4ED8" : "#FFFDF5"}
+              stroke="#0B1120"
+              strokeWidth={1.6}
               style={{ transition: "all 0.35s ease" }}
             />
           );
         })}
 
-        {/* Second fraction bar */}
-        <text x={10} y={62} fontSize="12" fontWeight="700" fill="#1e293b">
+        <text x={10} y={62} fontSize="12" fontWeight="800" fill="#0B1120">
           {split ? `${bScaled}/${commonDen}` : `${bn}/${bd}`}
         </text>
         {Array.from({ length: bCells }).map((_, i) => {
@@ -295,23 +346,22 @@ function FractionAddVisual({
               y={46}
               width={w}
               height={24}
-              fill={i < bFilled ? "#059669" : "#f8fafc"}
-              stroke="#334155"
-              strokeWidth={1.2}
+              fill={i < bFilled ? "#059669" : "#FFFDF5"}
+              stroke="#0B1120"
+              strokeWidth={1.6}
               style={{ transition: "all 0.35s ease" }}
             />
           );
         })}
 
-        {/* Combined bar */}
-        <text x={10} y={114} fontSize="11" fontWeight="700" fill="#4f46e5">
+        <text x={10} y={114} fontSize="11" fontWeight="800" fill="#1D4ED8">
           {split ? `${resNum}/${commonDen}` : ui.result}
         </text>
         {Array.from({ length: commonDen }).map((_, i) => {
           const w = barW / commonDen;
-          let fill = "#f8fafc";
+          let fill = "#FFFDF5";
           if (split) {
-            if (i < aScaled) fill = "#4f46e5";
+            if (i < aScaled) fill = "#1D4ED8";
             else if (i < aScaled + bScaled) fill = "#059669";
           }
           return (
@@ -322,8 +372,8 @@ function FractionAddVisual({
               width={w}
               height={26}
               fill={fill}
-              stroke="#334155"
-              strokeWidth={1.2}
+              stroke="#0B1120"
+              strokeWidth={1.6}
               style={{ transition: "fill 0.4s ease" }}
             />
           );
@@ -381,17 +431,17 @@ function MixedNumberVisual({
               cx={42 + idx * 72}
               cy={42}
               r={28}
-              fill="#d97706"
-              stroke="#78350f"
-              strokeWidth={1.6}
+              fill="#FACC15"
+              stroke="#0B1120"
+              strokeWidth={2.2}
             />
             <text
               x={42 + idx * 72}
               y={84}
               textAnchor="middle"
               fontSize="11"
-              fontWeight="600"
-              fill="#334155"
+              fontWeight="700"
+              fill="#0B1120"
             >
               1 {unitLabel}
             </text>
@@ -404,15 +454,15 @@ function MixedNumberVisual({
           r={28}
           numerator={partNum}
           denominator={partDen}
-          fillColor="#4f46e5"
+          fillColor="#1D4ED8"
         />
         <text
           x={42 + wholes * 72}
           y={84}
           textAnchor="middle"
           fontSize="11"
-          fontWeight="700"
-          fill="#4f46e5"
+          fontWeight="800"
+          fill="#1D4ED8"
         >
           {partNum}/{partDen}
         </text>
@@ -483,23 +533,24 @@ function BarBreakdownVisual({
 }) {
   const bars = spec.bars ?? [];
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
-  const maxVal = Math.max(100, ...bars.map((b) => Math.abs(b.value)));
-  const rowH = 34;
-  const svgH = Math.max(60, bars.length * rowH + 12);
+  const maxVal = Math.max(1, ...bars.map((b) => Math.abs(b.value)));
+  const scaleMax = maxVal <= 100 && bars.every((b) => b.unit === "%") ? 100 : maxVal * 1.1;
+  const rowH = 36;
+  const svgH = Math.max(64, bars.length * rowH + 12);
 
   return (
     <div className="stack" style={{ gap: "8px" }}>
       <svg
-        viewBox={`0 0 400 ${svgH}`}
+        viewBox={`0 0 420 ${svgH}`}
         width="100%"
-        style={{ maxWidth: "460px", display: "block" }}
+        style={{ maxWidth: "480px", display: "block" }}
         role="img"
         aria-label={pickText(spec.title, lang)}
       >
         {bars.map((bar, idx) => {
           const y = 8 + idx * rowH;
-          const pct = Math.max(4, (Math.abs(bar.value) / maxVal) * 210);
-          const color = bar.color || "#4f46e5";
+          const pct = Math.max(8, (Math.abs(bar.value) / scaleMax) * 210);
+          const color = bar.color || "#1D4ED8";
           const isActive = activeIdx === idx;
           const label = pickText(bar.label, lang);
 
@@ -511,37 +562,41 @@ function BarBreakdownVisual({
             >
               <text
                 x={4}
-                y={y + 17}
+                y={y + 18}
                 fontSize="11"
-                fontWeight={isActive ? "700" : "600"}
-                fill="#1e293b"
+                fontWeight={isActive ? "800" : "700"}
+                fill="#0B1120"
               >
-                {label.length > 18 ? `${label.slice(0, 17)}…` : label}
+                {truncateText(label, 18)}
               </text>
               <rect
-                x={132}
+                x={136}
                 y={y + 4}
                 width={210}
-                height={18}
-                rx={9}
-                fill="#f1f5f9"
+                height={20}
+                rx={4}
+                fill="#FFFDF5"
+                stroke="#0B1120"
+                strokeWidth={1.6}
               />
               <rect
-                x={132}
+                x={136}
                 y={y + 4}
                 width={pct}
-                height={18}
-                rx={9}
+                height={20}
+                rx={4}
                 fill={color}
+                stroke="#0B1120"
+                strokeWidth={1.6}
                 opacity={activeIdx === null || isActive ? 1 : 0.45}
                 style={{ transition: "width 0.45s ease, opacity 0.25s ease" }}
               />
               <text
-                x={350}
-                y={y + 17}
+                x={354}
+                y={y + 18}
                 fontSize="11"
-                fontWeight="700"
-                fill="#0f172a"
+                fontWeight="800"
+                fill="#0B1120"
               >
                 {bar.value}
                 {bar.unit}
@@ -552,7 +607,7 @@ function BarBreakdownVisual({
       </svg>
 
       {activeIdx !== null && bars[activeIdx] && (
-        <div className="pill" style={{ background: "#fff", alignSelf: "flex-start" }}>
+        <div className="pill" style={{ background: "#FEF9C3", alignSelf: "flex-start" }}>
           {pickText(bars[activeIdx].label, lang)}: {bars[activeIdx].value}
           {bars[activeIdx].unit}
         </div>
@@ -594,7 +649,7 @@ function ProcessTransferVisual({
             refY="3"
             orient="auto"
           >
-            <path d="M0,0 L0,6 L7,3 z" fill="#4f46e5" />
+            <path d="M0,0 L0,6 L7,3 z" fill="#0B1120" />
           </marker>
         </defs>
 
@@ -603,17 +658,17 @@ function ProcessTransferVisual({
           y={20}
           width={136}
           height={64}
-          rx={12}
-          fill="#eef2ff"
-          stroke="#4f46e5"
-          strokeWidth={1.6}
+          rx={6}
+          fill="#DBEAFE"
+          stroke="#0B1120"
+          strokeWidth={2.2}
         />
         <foreignObject x={14} y={24} width={124} height={56}>
           <div
             style={{
               fontSize: "11px",
-              fontWeight: 600,
-              color: "#1e1b4b",
+              fontWeight: 700,
+              color: "#0B1120",
               display: "flex",
               alignItems: "center",
               justifyContent: "center",
@@ -631,14 +686,14 @@ function ProcessTransferVisual({
           y1={52}
           x2={248}
           y2={52}
-          stroke="#4f46e5"
-          strokeWidth={2.2}
+          stroke="#0B1120"
+          strokeWidth={2.4}
           strokeDasharray="6 4"
           markerEnd="url(#vs-arrow)"
         />
 
         {playing && (
-          <circle r={5} fill="#059669" cy={52} cx={154}>
+          <circle r={5.5} fill="#FACC15" stroke="#0B1120" strokeWidth={1.6} cy={52} cx={154}>
             <animate
               attributeName="cx"
               from="154"
@@ -654,10 +709,10 @@ function ProcessTransferVisual({
           y={36}
           textAnchor="middle"
           fontSize="10"
-          fontWeight="700"
-          fill="#4f46e5"
+          fontWeight="800"
+          fill="#1D4ED8"
         >
-          {transferText.length > 22 ? `${transferText.slice(0, 20)}…` : transferText}
+          {truncateText(transferText, 22)}
         </text>
 
         <rect
@@ -665,16 +720,16 @@ function ProcessTransferVisual({
           y={20}
           width={136}
           height={64}
-          rx={12}
-          fill="#ecfdf5"
-          stroke="#059669"
-          strokeWidth={1.6}
+          rx={6}
+          fill="#DCFCE7"
+          stroke="#0B1120"
+          strokeWidth={2.2}
         />
         <foreignObject x={262} y={24} width={124} height={56}>
           <div
             style={{
               fontSize: "11px",
-              fontWeight: 600,
+              fontWeight: 700,
               color: "#064e3b",
               display: "flex",
               alignItems: "center",
@@ -695,7 +750,7 @@ function ProcessTransferVisual({
           onClick={() => setPlaying((p) => !p)}
           className="btn btn-sm"
         >
-          {playing ? ui.reset : ui.play}
+          {playing ? ui.pause : ui.play}
         </button>
 
         {steps.length > 0 && (
@@ -718,13 +773,821 @@ function ProcessTransferVisual({
         <div
           style={{
             padding: "8px 10px",
-            borderRadius: "8px",
-            background: "#fff",
-            border: "1px solid var(--border)",
+            borderRadius: "6px",
+            background: "#FFFDF5",
+            border: "2px solid #0B1120",
             fontSize: "0.8rem",
+            fontWeight: 600,
           }}
         >
           {pickText(steps[activeStep], lang)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConceptCompareVisual({
+  spec,
+  lang,
+}: {
+  spec: VisualSpec;
+  lang: Language;
+}) {
+  const ui = UI_TEXT[lang];
+  const rows = spec.compare_rows ?? [];
+  const [selectedRow, setSelectedRow] = useState(0);
+  const [focusWinner, setFocusWinner] = useState(true);
+
+  const leftTitle = pickText(spec.left_title, lang) || "Option A";
+  const rightTitle = pickText(spec.right_title, lang) || "Answer";
+  const activeRow = rows[selectedRow] ?? rows[0];
+  const verdict = pickText(spec.verdict, lang);
+
+  return (
+    <div className="stack" style={{ gap: "10px" }}>
+      <svg
+        viewBox="0 0 420 112"
+        width="100%"
+        style={{ maxWidth: "480px", display: "block" }}
+        role="img"
+        aria-label={pickText(spec.title, lang)}
+      >
+        <rect
+          x={8}
+          y={10}
+          width={176}
+          height={90}
+          rx={6}
+          fill={
+            focusWinner && activeRow?.winner === "left"
+              ? "#DCFCE7"
+              : focusWinner && activeRow?.winner === "right"
+              ? "#FEE2E2"
+              : "#DBEAFE"
+          }
+          stroke="#0B1120"
+          strokeWidth={2.4}
+        />
+        <text x={96} y={29} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0B1120">
+          {truncateText(leftTitle, 24)}
+        </text>
+        <line x1={18} y1={36} x2={174} y2={36} stroke="#0B1120" strokeWidth={1.4} />
+        <foreignObject x={14} y={40} width={164} height={54}>
+          <div
+            style={{
+              fontSize: "10.5px",
+              fontWeight: 700,
+              color: "#0B1120",
+              textAlign: "center",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              height: "100%",
+              lineHeight: 1.25,
+            }}
+          >
+            {activeRow ? pickText(activeRow.left_val, lang) : leftTitle}
+          </div>
+        </foreignObject>
+
+        <circle cx={210} cy={55} r={17} fill="#FACC15" stroke="#0B1120" strokeWidth={2.2} />
+        <text x={210} y={59} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0B1120">
+          VS
+        </text>
+
+        <rect
+          x={236}
+          y={10}
+          width={176}
+          height={90}
+          rx={6}
+          fill={
+            focusWinner && (activeRow?.winner === "right" || activeRow?.winner === "both")
+              ? "#DCFCE7"
+              : "#DBEAFE"
+          }
+          stroke="#0B1120"
+          strokeWidth={2.4}
+        />
+        <text x={324} y={29} textAnchor="middle" fontSize="11" fontWeight="900" fill="#0B1120">
+          {truncateText(rightTitle, 24)}
+        </text>
+        <line x1={246} y1={36} x2={402} y2={36} stroke="#0B1120" strokeWidth={1.4} />
+        <foreignObject x={242} y={40} width={164} height={54}>
+          <div
+            style={{
+              fontSize: "10.5px",
+              fontWeight: 700,
+              color: "#064e3b",
+              textAlign: "center",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              height: "100%",
+              lineHeight: 1.25,
+            }}
+          >
+            {activeRow ? pickText(activeRow.right_val, lang) : rightTitle}
+          </div>
+        </foreignObject>
+      </svg>
+
+      {rows.length > 0 && (
+        <div className="row-between" style={{ gap: "8px", flexWrap: "wrap" }}>
+          <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+            {rows.map((r, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => setSelectedRow(idx)}
+                className={`btn btn-sm ${selectedRow === idx ? "btn-primary" : ""}`}
+              >
+                {pickText(r.aspect, lang)}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setFocusWinner((prev) => !prev)}
+            className="btn btn-sm"
+            style={{ background: focusWinner ? "#FEF9C3" : "#fff" }}
+          >
+            {focusWinner ? ui.showAll : ui.highlightDiff}
+          </button>
+        </div>
+      )}
+
+      {verdict && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: "6px",
+            background: "#DCFCE7",
+            border: "2px solid #0B1120",
+            fontSize: "0.8rem",
+            fontWeight: 700,
+          }}
+        >
+          <strong>{ui.verdictLabel}: </strong>
+          {verdict}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SequenceFlowVisual({
+  spec,
+  lang,
+}: {
+  spec: VisualSpec;
+  lang: Language;
+}) {
+  const ui = UI_TEXT[lang];
+  const nodes = spec.nodes ?? [];
+  const defaultIdx = Math.max(
+    0,
+    nodes.findIndex((n) => n.is_answer_step)
+  );
+  const [activeIdx, setActiveIdx] = useState(defaultIdx);
+  const [playing, setPlaying] = useState(true);
+
+  useEffect(() => {
+    if (!playing || nodes.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveIdx((prev) => (prev + 1) % nodes.length);
+    }, 1900);
+    return () => window.clearInterval(timer);
+  }, [playing, nodes.length]);
+
+  if (nodes.length === 0) return null;
+
+  const isCycle = Boolean(spec.is_cycle);
+  const verdict = pickText(spec.verdict, lang);
+
+  return (
+    <div className="stack" style={{ gap: "10px" }}>
+      {isCycle ? (
+        <svg
+          viewBox="0 0 420 200"
+          width="100%"
+          style={{ maxWidth: "460px", display: "block" }}
+          role="img"
+          aria-label={pickText(spec.title, lang)}
+        >
+          <circle
+            cx={210}
+            cy={100}
+            r={62}
+            fill="none"
+            stroke="#0B1120"
+            strokeWidth={2.5}
+            strokeDasharray="7 5"
+          />
+          {nodes.map((node, idx) => {
+            const angle = ((idx * 360) / nodes.length - 90) * (Math.PI / 180);
+            const nx = 210 + 62 * Math.cos(angle);
+            const ny = 100 + 62 * Math.sin(angle);
+            const isCurrent = idx === activeIdx;
+            const fill = isCurrent
+              ? "#FACC15"
+              : node.is_answer_step
+              ? "#DCFCE7"
+              : "#DBEAFE";
+            return (
+              <g
+                key={idx}
+                style={{ cursor: "pointer" }}
+                onClick={() => {
+                  setPlaying(false);
+                  setActiveIdx(idx);
+                }}
+              >
+                <rect
+                  x={nx - 56}
+                  y={ny - 20}
+                  width={112}
+                  height={40}
+                  rx={6}
+                  fill={fill}
+                  stroke="#0B1120"
+                  strokeWidth={isCurrent ? 3 : 2}
+                />
+                <text
+                  x={nx}
+                  y={ny - 3}
+                  textAnchor="middle"
+                  fontSize="9.5"
+                  fontWeight="900"
+                  fill="#1D4ED8"
+                >
+                  {node.badge || `${ui.step} ${idx + 1}`}
+                  {node.is_answer_step ? " ★" : ""}
+                </text>
+                <text
+                  x={nx}
+                  y={ny + 12}
+                  textAnchor="middle"
+                  fontSize="10"
+                  fontWeight="800"
+                  fill="#0B1120"
+                >
+                  {truncateText(pickText(node.label, lang), 17)}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      ) : (
+        <svg
+          viewBox="0 0 430 108"
+          width="100%"
+          style={{ maxWidth: "480px", display: "block" }}
+          role="img"
+          aria-label={pickText(spec.title, lang)}
+        >
+          <defs>
+            <marker
+              id="vs-seq-arrow"
+              markerWidth="7"
+              markerHeight="7"
+              refX="5"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M0,0 L0,6 L6,3 z" fill="#0B1120" />
+            </marker>
+          </defs>
+          {nodes.map((node, idx) => {
+            const count = nodes.length;
+            const gap = 16;
+            const cardW = Math.floor((414 - gap * (count - 1)) / count);
+            const x = 8 + idx * (cardW + gap);
+            const isCurrent = idx === activeIdx;
+            const fill = isCurrent
+              ? "#FACC15"
+              : node.is_answer_step
+              ? "#DCFCE7"
+              : "#FFFDF5";
+            return (
+              <g key={idx}>
+                {idx < count - 1 && (
+                  <line
+                    x1={x + cardW + 2}
+                    y1={54}
+                    x2={x + cardW + gap - 3}
+                    y2={54}
+                    stroke="#0B1120"
+                    strokeWidth={2.2}
+                    markerEnd="url(#vs-seq-arrow)"
+                  />
+                )}
+                <g
+                  style={{ cursor: "pointer" }}
+                  onClick={() => {
+                    setPlaying(false);
+                    setActiveIdx(idx);
+                  }}
+                >
+                  <rect
+                    x={x}
+                    y={16}
+                    width={cardW}
+                    height={76}
+                    rx={6}
+                    fill={fill}
+                    stroke="#0B1120"
+                    strokeWidth={isCurrent ? 3 : 2}
+                  />
+                  <text
+                    x={x + cardW / 2}
+                    y={32}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="900"
+                    fill="#1D4ED8"
+                  >
+                    {node.badge || `S${idx + 1}`}
+                    {node.is_answer_step ? " ★" : ""}
+                  </text>
+                  <foreignObject x={x + 4} y={36} width={Math.max(20, cardW - 8)} height={50}>
+                    <div
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: 700,
+                        color: "#0B1120",
+                        textAlign: "center",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        height: "100%",
+                        lineHeight: 1.2,
+                      }}
+                    >
+                      {truncateText(pickText(node.label, lang), 28)}
+                    </div>
+                  </foreignObject>
+                </g>
+              </g>
+            );
+          })}
+        </svg>
+      )}
+
+      <div className="row-between" style={{ gap: "8px", flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: "6px" }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setPlaying(false);
+              setActiveIdx((prev) => (prev - 1 + nodes.length) % nodes.length);
+            }}
+          >
+            {ui.prev}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() => setPlaying((p) => !p)}
+          >
+            {playing ? ui.pause : ui.play}
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => {
+              setPlaying(false);
+              setActiveIdx((prev) => (prev + 1) % nodes.length);
+            }}
+          >
+            {ui.next}
+          </button>
+        </div>
+
+        <span className="pill" style={{ background: "#FEF9C3" }}>
+          {ui.step} {activeIdx + 1}/{nodes.length}
+        </span>
+      </div>
+
+      {nodes[activeIdx] && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: "6px",
+            background: nodes[activeIdx].is_answer_step ? "#DCFCE7" : "#FFFDF5",
+            border: "2px solid #0B1120",
+            fontSize: "0.8rem",
+            fontWeight: 600,
+          }}
+        >
+          <strong>{pickText(nodes[activeIdx].label, lang)}: </strong>
+          {pickText(nodes[activeIdx].detail, lang)}
+        </div>
+      )}
+
+      {verdict && (
+        <div className="muted" style={{ fontSize: "0.78rem", fontWeight: 700 }}>
+          ✓ {verdict}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ConceptMapVisual({
+  spec,
+  lang,
+}: {
+  spec: VisualSpec;
+  lang: Language;
+}) {
+  const ui = UI_TEXT[lang];
+  const mapNodes = spec.map_nodes ?? [];
+  const keyIndex = Math.max(
+    0,
+    mapNodes.findIndex((n) => n.is_key)
+  );
+  const [activeIdx, setActiveIdx] = useState(keyIndex);
+
+  const centerText = pickText(spec.center_label, lang) || "Core Concept";
+  const count = mapNodes.length;
+
+  return (
+    <div className="stack" style={{ gap: "10px" }}>
+      <svg
+        viewBox="0 0 420 210"
+        width="100%"
+        style={{ maxWidth: "460px", display: "block" }}
+        role="img"
+        aria-label={pickText(spec.title, lang)}
+      >
+        {mapNodes.map((_node, idx) => {
+          const angle = ((idx * 360) / Math.max(1, count) - 90) * (Math.PI / 180);
+          const nx = 210 + 132 * Math.cos(angle);
+          const ny = 105 + 70 * Math.sin(angle);
+          const isCurrent = idx === activeIdx;
+          return (
+            <line
+              key={`edge-${idx}`}
+              x1={210}
+              y1={105}
+              x2={nx}
+              y2={ny}
+              stroke={isCurrent ? "#1D4ED8" : "#0B1120"}
+              strokeWidth={isCurrent ? 3.2 : 1.8}
+              strokeDasharray={isCurrent ? undefined : "5 4"}
+            />
+          );
+        })}
+
+        <rect
+          x={146}
+          y={82}
+          width={128}
+          height={46}
+          rx={8}
+          fill="#1D4ED8"
+          stroke="#0B1120"
+          strokeWidth={2.6}
+        />
+        <foreignObject x={152} y={86} width={116} height={38}>
+          <div
+            style={{
+              fontSize: "10.5px",
+              fontWeight: 800,
+              color: "#FFFDF5",
+              textAlign: "center",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              height: "100%",
+              lineHeight: 1.2,
+            }}
+          >
+            {truncateText(centerText, 30)}
+          </div>
+        </foreignObject>
+
+        {mapNodes.map((node, idx) => {
+          const angle = ((idx * 360) / Math.max(1, count) - 90) * (Math.PI / 180);
+          const nx = 210 + 132 * Math.cos(angle);
+          const ny = 105 + 70 * Math.sin(angle);
+          const isCurrent = idx === activeIdx;
+          const fill = isCurrent
+            ? "#FACC15"
+            : node.is_key
+            ? "#DCFCE7"
+            : "#FFFDF5";
+          return (
+            <g
+              key={`node-${idx}`}
+              style={{ cursor: "pointer" }}
+              onClick={() => setActiveIdx(idx)}
+            >
+              <rect
+                x={nx - 58}
+                y={ny - 18}
+                width={116}
+                height={36}
+                rx={6}
+                fill={fill}
+                stroke="#0B1120"
+                strokeWidth={isCurrent ? 2.8 : 2}
+              />
+              <text
+                x={nx}
+                y={ny + 4}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="800"
+                fill="#0B1120"
+              >
+                {node.is_key ? "★ " : ""}
+                {truncateText(pickText(node.label, lang), 17)}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="row-between" style={{ gap: "8px", flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+          {mapNodes.map((n, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setActiveIdx(idx)}
+              className={`btn btn-sm ${activeIdx === idx ? "btn-primary" : ""}`}
+            >
+              {n.is_key ? "★ " : ""}
+              {truncateText(pickText(n.label, lang), 18)}
+            </button>
+          ))}
+        </div>
+        {activeIdx !== keyIndex && (
+          <button
+            type="button"
+            onClick={() => setActiveIdx(keyIndex)}
+            className="btn btn-sm"
+            style={{ background: "#FEF9C3" }}
+          >
+            {ui.focusKeyProof}
+          </button>
+        )}
+      </div>
+
+      {mapNodes[activeIdx] && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: "6px",
+            background: mapNodes[activeIdx].is_key ? "#DCFCE7" : "#FFFDF5",
+            border: "2px solid #0B1120",
+            fontSize: "0.8rem",
+            fontWeight: 600,
+          }}
+        >
+          {mapNodes[activeIdx].is_key && (
+            <strong style={{ color: "#059669" }}>[{ui.keyEvidence}] </strong>
+          )}
+          {pickText(mapNodes[activeIdx].detail, lang)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AnswerProofVisual({
+  spec,
+  lang,
+}: {
+  spec: VisualSpec;
+  lang: Language;
+}) {
+  const ui = UI_TEXT[lang];
+  const checks = spec.checks ?? [];
+  const validIdx = Math.max(
+    0,
+    checks.findIndex((c) => c.is_valid)
+  );
+  const [selectedIdx, setSelectedIdx] = useState(validIdx);
+  const activeCheck = checks[selectedIdx];
+  const ruleText = pickText(spec.rule_text, lang);
+
+  return (
+    <div className="stack" style={{ gap: "10px" }}>
+      {ruleText && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: "6px",
+            background: "#DBEAFE",
+            border: "2px solid #0B1120",
+            fontSize: "0.8rem",
+            fontWeight: 700,
+          }}
+        >
+          <strong>{ui.ruleLabel}: </strong>
+          {ruleText}
+        </div>
+      )}
+
+      <svg
+        viewBox="0 0 420 72"
+        width="100%"
+        style={{ maxWidth: "460px", display: "block" }}
+        role="img"
+        aria-label={pickText(spec.title, lang)}
+      >
+        <rect
+          x={6}
+          y={8}
+          width={408}
+          height={56}
+          rx={6}
+          fill={activeCheck?.is_valid ? "#DCFCE7" : "#FEE2E2"}
+          stroke="#0B1120"
+          strokeWidth={2.4}
+        />
+        <rect
+          x={14}
+          y={18}
+          width={106}
+          height={36}
+          rx={4}
+          fill={activeCheck?.is_valid ? "#059669" : "#DC2626"}
+          stroke="#0B1120"
+          strokeWidth={1.8}
+        />
+        <text x={67} y={40} textAnchor="middle" fontSize="11" fontWeight="900" fill="#FFFDF5">
+          {activeCheck?.is_valid ? ui.verified : ui.conflict}
+        </text>
+        <foreignObject x={130} y={14} width={276} height={44}>
+          <div
+            style={{
+              fontSize: "11px",
+              fontWeight: 700,
+              color: "#0B1120",
+              display: "flex",
+              alignItems: "center",
+              height: "100%",
+              lineHeight: 1.25,
+            }}
+          >
+            {activeCheck ? pickText(activeCheck.reason, lang) : ""}
+          </div>
+        </foreignObject>
+      </svg>
+
+      <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+        {checks.map((c, idx) => {
+          const active = idx === selectedIdx;
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setSelectedIdx(idx)}
+              className="btn btn-sm"
+              style={{
+                background: active
+                  ? c.is_valid
+                    ? "#059669"
+                    : "#DC2626"
+                  : c.is_valid
+                  ? "#DCFCE7"
+                  : "#FFFDF5",
+                color: active ? "#FFFDF5" : "#0B1120",
+              }}
+            >
+              {c.is_valid ? "✓ " : "✗ "}
+              {truncateText(pickText(c.label, lang), 26)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function TimelineAxisVisual({
+  spec,
+  lang,
+}: {
+  spec: VisualSpec;
+  lang: Language;
+}) {
+  const ui = UI_TEXT[lang];
+  const markers = spec.markers ?? [];
+  const answerIdx = Math.max(
+    0,
+    markers.findIndex((m) => m.is_answer)
+  );
+  const [selectedIdx, setSelectedIdx] = useState(answerIdx);
+  const verdict = pickText(spec.verdict, lang);
+
+  return (
+    <div className="stack" style={{ gap: "10px" }}>
+      <svg
+        viewBox="0 0 420 112"
+        width="100%"
+        style={{ maxWidth: "480px", display: "block" }}
+        role="img"
+        aria-label={pickText(spec.title, lang)}
+      >
+        <line x1={28} y1={58} x2={392} y2={58} stroke="#0B1120" strokeWidth={3} />
+        <text x={28} y={92} textAnchor="start" fontSize="10" fontWeight="800" fill="#475569">
+          {pickText(spec.axis_min_label, lang)}
+        </text>
+        <text x={392} y={92} textAnchor="end" fontSize="10" fontWeight="800" fill="#475569">
+          {pickText(spec.axis_max_label, lang)}
+        </text>
+
+        {markers.map((mk, idx) => {
+          const x = 32 + (Math.max(0, Math.min(100, mk.position)) / 100) * 356;
+          const isCurrent = idx === selectedIdx;
+          const fill = isCurrent
+            ? "#FACC15"
+            : mk.is_answer
+            ? "#059669"
+            : "#1D4ED8";
+          return (
+            <g
+              key={idx}
+              style={{ cursor: "pointer" }}
+              onClick={() => setSelectedIdx(idx)}
+            >
+              <line x1={x} y1={34} x2={x} y2={58} stroke="#0B1120" strokeWidth={2} />
+              <circle
+                cx={x}
+                cy={58}
+                r={isCurrent ? 10 : 7.5}
+                fill={fill}
+                stroke="#0B1120"
+                strokeWidth={2.2}
+              />
+              <text
+                x={x}
+                y={24}
+                textAnchor="middle"
+                fontSize="10"
+                fontWeight="800"
+                fill="#0B1120"
+              >
+                {mk.value_text || truncateText(pickText(mk.label, lang), 10)}
+                {mk.is_answer ? " ★" : ""}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+
+      <div className="row-between" style={{ gap: "8px", flexWrap: "wrap" }}>
+        <div className="row" style={{ gap: "6px", flexWrap: "wrap" }}>
+          {markers.map((mk, idx) => (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setSelectedIdx(idx)}
+              className={`btn btn-sm ${selectedIdx === idx ? "btn-primary" : ""}`}
+            >
+              {mk.is_answer ? "★ " : ""}
+              {truncateText(pickText(mk.label, lang), 20)}
+            </button>
+          ))}
+        </div>
+        {selectedIdx !== answerIdx && (
+          <button
+            type="button"
+            onClick={() => setSelectedIdx(answerIdx)}
+            className="btn btn-sm"
+            style={{ background: "#FEF9C3" }}
+          >
+            {ui.jumpAnswer}
+          </button>
+        )}
+      </div>
+
+      {markers[selectedIdx] && (
+        <div
+          style={{
+            padding: "8px 10px",
+            borderRadius: "6px",
+            background: markers[selectedIdx].is_answer ? "#DCFCE7" : "#FFFDF5",
+            border: "2px solid #0B1120",
+            fontSize: "0.8rem",
+            fontWeight: 600,
+          }}
+        >
+          <strong>{pickText(markers[selectedIdx].label, lang)}: </strong>
+          {pickText(markers[selectedIdx].detail, lang)}
+        </div>
+      )}
+
+      {verdict && (
+        <div className="muted" style={{ fontSize: "0.78rem", fontWeight: 700 }}>
+          ✓ {verdict}
         </div>
       )}
     </div>
@@ -735,13 +1598,15 @@ export function InteractiveVisual({ spec, language }: InteractiveVisualProps) {
   const ui = UI_TEXT[language] || UI_TEXT.en;
   const title = pickText(spec.title, language);
   const caption = pickText(spec.caption, language);
+  const specKey = `${spec.template}:${title}`;
 
   return (
     <div
       style={{
-        background: "#ffffff",
-        border: "1px solid #fde68a",
-        borderRadius: "10px",
+        background: "#FFFDF5",
+        border: "2.5px solid #0B1120",
+        boxShadow: "4px 4px 0 #0B1120",
+        borderRadius: "8px",
         padding: "12px",
         display: "flex",
         flexDirection: "column",
@@ -749,34 +1614,49 @@ export function InteractiveVisual({ spec, language }: InteractiveVisualProps) {
       }}
     >
       <div className="row-between">
-        <strong style={{ fontSize: "0.72rem", color: "var(--primary)" }}>
+        <strong style={{ fontSize: "0.72rem", color: "#1D4ED8", letterSpacing: "0.04em" }}>
           {ui.visualAid}
         </strong>
-        <span className="pill" style={{ fontSize: "0.7rem" }}>
+        <span className="pill" style={{ fontSize: "0.68rem", background: "#FACC15" }}>
           {spec.template}
         </span>
       </div>
 
       {title && (
-        <strong style={{ fontSize: "0.88rem", color: "var(--text)" }}>
+        <strong style={{ fontSize: "0.9rem", color: "#0B1120" }}>
           {title}
         </strong>
       )}
 
       {spec.template === "fraction_compare" && (
-        <FractionCompareVisual spec={spec} lang={language} />
+        <FractionCompareVisual key={specKey} spec={spec} lang={language} />
       )}
       {spec.template === "fraction_add" && (
-        <FractionAddVisual spec={spec} lang={language} />
+        <FractionAddVisual key={specKey} spec={spec} lang={language} />
       )}
       {spec.template === "mixed_number" && (
-        <MixedNumberVisual spec={spec} lang={language} />
+        <MixedNumberVisual key={specKey} spec={spec} lang={language} />
       )}
       {spec.template === "bar_breakdown" && (
-        <BarBreakdownVisual spec={spec} lang={language} />
+        <BarBreakdownVisual key={specKey} spec={spec} lang={language} />
       )}
       {spec.template === "process_transfer" && (
-        <ProcessTransferVisual spec={spec} lang={language} />
+        <ProcessTransferVisual key={specKey} spec={spec} lang={language} />
+      )}
+      {spec.template === "concept_compare" && (
+        <ConceptCompareVisual key={specKey} spec={spec} lang={language} />
+      )}
+      {spec.template === "sequence_flow" && (
+        <SequenceFlowVisual key={specKey} spec={spec} lang={language} />
+      )}
+      {spec.template === "concept_map" && (
+        <ConceptMapVisual key={specKey} spec={spec} lang={language} />
+      )}
+      {spec.template === "answer_proof" && (
+        <AnswerProofVisual key={specKey} spec={spec} lang={language} />
+      )}
+      {spec.template === "timeline_axis" && (
+        <TimelineAxisVisual key={specKey} spec={spec} lang={language} />
       )}
 
       {caption && (

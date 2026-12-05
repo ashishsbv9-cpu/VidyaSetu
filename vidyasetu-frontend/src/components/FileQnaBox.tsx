@@ -32,6 +32,8 @@ export interface ActiveQuizContext {
 
 interface FileQnaBoxProps {
   syllabusFile: string;
+  displayFilename?: string;
+  classroomId?: string | null;
   studentId?: string;
   defaultLanguage?: AnswerLanguage;
   activeQuiz?: ActiveQuizContext | null;
@@ -106,10 +108,13 @@ const STARTER_CHIPS: Record<
 
 export function FileQnaBox({
   syllabusFile,
+  displayFilename,
+  classroomId = null,
   studentId = "student",
   defaultLanguage = "en",
   activeQuiz = null,
 }: FileQnaBoxProps) {
+  const shownFileLabel = displayFilename || syllabusFile;
   const [langOverride, setLangOverride] = useState<{
     base: AnswerLanguage;
     chosen: AnswerLanguage;
@@ -160,6 +165,7 @@ export function FileQnaBox({
           misconception_id: activeQuiz.misconceptionId,
           language: answerLang,
           source_filename: syllabusFile,
+          classroom_id: classroomId || undefined,
           history: turns,
         });
 
@@ -188,7 +194,8 @@ export function FileQnaBox({
           studentId,
           syllabusFile,
           trimmed,
-          answerLang
+          answerLang,
+          { classroom_id: classroomId || undefined }
         );
         setHistory((prev) => [
           {
@@ -248,7 +255,7 @@ export function FileQnaBox({
         <div>
           <h3 style={{ margin: "0 0 2px" }}>Ask Questions About This File</h3>
           <p className="muted" style={{ margin: 0 }}>
-            Get answers grounded in <strong>{syllabusFile}</strong> in English,
+            Get answers grounded in <strong>{shownFileLabel}</strong> in English,
             Hindi, or Kannada.
           </p>
         </div>
@@ -301,7 +308,7 @@ export function FileQnaBox({
           rows={2}
           value={questionText}
           onChange={(e) => setQuestionText(e.target.value)}
-          placeholder={`Ask a follow-up or doubt from ${syllabusFile}...`}
+          placeholder={`Ask a follow-up or doubt from ${shownFileLabel}...`}
           className="textarea"
           disabled={asking || !syllabusFile}
         />

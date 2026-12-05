@@ -3,7 +3,7 @@ import math
 import re
 from pathlib import Path
 from typing import Any, Optional
-from app.db import DEFAULT_SYLLABUS, SYLLABUS_DIR, get_conn
+from app.db import DEFAULT_SYLLABUS, SYLLABUS_DIR, get_conn, read_syllabus_file_text
 from app.llm_router import (
     _offline_guidance_fallback,
     generate_with_fallback,
@@ -12,7 +12,7 @@ from app.llm_router import (
     set_cached_explanation,
     set_cached_visual,
 )
-from app.question_gen import _extract_json_block
+from app.question_gen import _extract_json_block, has_target_script
 from app.schemas import VisualSpec
 
 
@@ -92,22 +92,30 @@ def _deterministic_fraction_visual(misconception_id: str, question_prompt: str =
         ).model_dump()
 
     if misconception_id == "M4":
+        if len(fracs) >= 2:
+            ln, ld = fracs[0]
+            rn, rd = fracs[1]
+        elif len(fracs) == 1:
+            ln, ld = fracs[0]
+            rn, rd = ln * 2, ld * 2
+        else:
+            ln, ld, rn, rd = 1, 2, 2, 4
         return VisualSpec(
             template="fraction_compare",
             title=_lt(
-                "Equivalent Fractions: 1/2 and 2/4",
-                "समतुल्य भिन्न: 1/2 और 2/4",
-                "ಸಮಾನ ಭಿನ್ನರಾಶಿಗಳು: 1/2 ಮತ್ತು 2/4",
+                f"Equivalent Fractions: {ln}/{ld} and {rn}/{rd}",
+                f"समतुल्य भिन्न: {ln}/{ld} और {rn}/{rd}",
+                f"ಸಮಾನ ಭಿನ್ನರಾಶಿಗಳು: {ln}/{ld} ಮತ್ತು {rn}/{rd}",
             ),
             caption=_lt(
                 "Multiplying top and bottom by the same number keeps the shaded portion equal.",
                 "अंश और हर दोनों को एक ही संख्या से गुणा करने पर रंगा हुआ हिस्सा बराबर रहता है।",
                 "ಅಂಶ ಮತ್ತು ಛೇದವನ್ನು ಒಂದೇ ಸಂಖ್ಯೆಯಿಂದ ಗುಣಿಸಿದಾಗ ಬಣ್ಣದ ಭಾಗ ಸಮಾನವಾಗಿರುತ್ತದೆ.",
             ),
-            left_numerator=1,
-            left_denominator=2,
-            right_numerator=2,
-            right_denominator=4,
+            left_numerator=ln,
+            left_denominator=ld,
+            right_numerator=rn,
+            right_denominator=rd,
         ).model_dump()
 
     # M1 or M5: fraction_add
@@ -139,12 +147,67 @@ def _deterministic_fraction_visual(misconception_id: str, question_prompt: str =
     ).model_dump()
 
 
+def _clean_sentences_ranked(context_text: str, query_text: str) -> list[str]:
+    raw_sents = [
+        re.sub(r"^[*\-\d.\s]+", "", s).strip()
+        for s in re.split(r"(?<=[.!?])\s+|\n+", context_text)
+        if len(s.strip()) >= 18
+    ]
+    cleaned: list[str] = []
+    for s in raw_sents:
+        low = s.lower()
+        if any(
+            noise in low
+            for noise in ("all rights reserved", "reprint", "isbn", "without the publisher")
+        ):
+            continue
+        cleaned.append(s)
+    if not cleaned:
+        cleaned = raw_sents
+    q_tokens = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", query_text)}
+    if not q_tokens:
+        return cleaned
+    scored = []
+    for idx, s in enumerate(cleaned):
+        s_tokens = {w.lower() for w in re.findall(r"[A-Za-z0-9]{3,}", s)}
+        overlap = len(q_tokens & s_tokens)
+        scored.append((-overlap, idx, s))
+    scored.sort()
+    return [item[2] for item in scored]
+
+
+def _extract_topic_focus(question_text: str, fallback: str = "Core Concept") -> str:
+    q = re.sub(r"^(what is|what are|why is|why does|why do|how does|how do|which of the following|explain|define)\s+", "", question_text.strip(), flags=re.IGNORECASE)
+    q = re.sub(r"\?$", "", q).strip()
+    if len(q) >= 4:
+        return q[:42]
+    return fallback[:42]
+
+
 def _deterministic_visual_from_text(
     context_text: str,
     topic_or_question: str = "",
     source_filename: str = "",
+    options: Optional[list[str]] = None,
+    correct_answer: str = "",
+    chosen_answer: str = "",
+    allow_reveal_answer: bool = True,
 ) -> dict:
-    """Offline fallback VisualSpec extracted deterministically from any uploaded .txt context."""
+    """Question-adaptive, answer-justifying VisualSpec extracted deterministically offline/locally."""
+    q_text = topic_or_question.strip()
+    q_low = q_text.lower()
+    opts = [str(o).strip() for o in (options or []) if str(o).strip()]
+    heading = q_text[:58] or source_filename or "Concept Breakdown"
+    ranked_sents = _clean_sentences_ranked(context_text, f"{q_text} {correct_answer}")
+    evidence_sent = ranked_sents[0] if ranked_sents else "Review the key rule in the syllabus excerpt."
+
+    # 1. Explicit math fractions in the question
+    fracs = [(int(n), int(d)) for n, d in re.findall(r"(\d+)\s*/\s*(\d+)", q_text) if int(d) > 0]
+    if len(fracs) >= 2:
+        misc_hint = "M2" if any(k in q_low for k in ("larger", "smaller", "compare", "greater", "less", "equivalent")) else "M1"
+        return _deterministic_fraction_visual(misc_hint, q_text)
+
+    # 2. Quantitative percentages / bar comparison
     pct_matches = re.findall(
         r"([A-Za-z][A-Za-z0-9\s/-]{2,28}?)\s*(?:\(|[:\-–])\s*(\d+(?:\.\d+)?)\s*%",
         context_text,
@@ -156,18 +219,18 @@ def _deterministic_visual_from_text(
         if not clean_label or clean_label.lower() in seen_labels:
             continue
         seen_labels.add(clean_label.lower())
+        is_ans = bool(correct_answer and clean_label.lower() in correct_answer.lower())
         bars.append(
             {
                 "label": _lt(clean_label[:32]),
                 "value": float(raw_val),
                 "unit": "%",
-                "color": _BAR_COLORS[len(bars) % len(_BAR_COLORS)],
+                "color": "#059669" if is_ans else _BAR_COLORS[len(bars) % len(_BAR_COLORS)],
             }
         )
         if len(bars) >= 5:
             break
 
-    heading = topic_or_question.strip()[:55] or source_filename or "Key Concept Breakdown"
     if len(bars) >= 2:
         return VisualSpec(
             template="bar_breakdown",
@@ -177,37 +240,202 @@ def _deterministic_visual_from_text(
                 f"ವಿವರಣೆ: {heading}",
             ),
             caption=_lt(
-                f"Key percentages extracted from {source_filename or 'the uploaded text'}.",
-                f"{source_filename or 'पाठ'} से मुख्य प्रतिशत आँकड़े।",
-                f"{source_filename or 'ಪಠ್ಯ'} ದಿಂದ ಪಡೆದ ಪ್ರಮುಖ ಶೇಕಡಾವಾರು ವಿವರಗಳು.",
+                evidence_sent[:140],
+                f"{source_filename or 'पाठ'} से मुख्य आँकड़े: {evidence_sent[:110]}",
+                f"{source_filename or 'ಪಠ್ಯ'} ದಿಂದ ಪ್ರಮುಖ ವಿವರಗಳು: {evidence_sent[:110]}",
             ),
             bars=bars,
         ).model_dump()
 
-    sentences = [
-        re.sub(r"^[*\-\d.\s]+", "", s).strip()
-        for s in re.split(r"(?<=[.!?])\s+|\n+", context_text)
-        if len(s.strip()) >= 18
-    ]
-    steps = [_lt(s[:75]) for s in sentences[:3]]
-    from_txt = (sentences[0][:38] if sentences else "Source Concept")
-    to_txt = (sentences[1][:38] if len(sentences) > 1 else "Key Outcome")
+    # 3. Timeline / numeric scale questions
+    is_scale_q = any(
+        k in q_low
+        for k in (
+            "year", "date", "century", "when", "oldest", "earliest", "latest",
+            "highest", "lowest", "largest", "smallest", "minimum", "maximum",
+            "order", "range", "ph ", "temperature", "complexity", "speed",
+        )
+    )
+    if is_scale_q:
+        num_items: list[tuple[float, str, bool, str]] = []
+        search_pool = opts if opts else ranked_sents[:4]
+        for item in search_pool:
+            m = re.search(r"(-?\d+(?:\.\d+)?)", item)
+            if m:
+                val = float(m.group(1))
+                is_ans = bool(allow_reveal_answer and correct_answer and item == correct_answer)
+                num_items.append((val, item[:28], is_ans, evidence_sent[:100] if is_ans else f"Value {m.group(1)} from context/options."))
+        if len(num_items) >= 2:
+            vals = [x[0] for x in num_items]
+            lo, hi = min(vals), max(vals)
+            span = (hi - lo) if hi > lo else 1.0
+            markers = []
+            for val, lbl, is_ans, det in sorted(num_items, key=lambda x: x[0])[:5]:
+                pos = 10.0 + ((val - lo) / span) * 80.0
+                markers.append(
+                    {
+                        "label": _lt(lbl),
+                        "position": round(pos, 1),
+                        "value_text": str(int(val) if val.is_integer() else val),
+                        "is_answer": is_ans,
+                        "detail": _lt(det),
+                    }
+                )
+            return VisualSpec(
+                template="timeline_axis",
+                title=_lt(f"Scale & Position: {heading}", f"पैमाना और क्रम: {heading}", f"ಪ್ರಮಾಣ ಮತ್ತು ಕ್ರಮ: {heading}"),
+                caption=_lt(evidence_sent[:140]),
+                axis_min_label=_lt(str(int(lo) if lo.is_integer() else lo)),
+                axis_max_label=_lt(str(int(hi) if hi.is_integer() else hi)),
+                markers=markers,
+                verdict=_lt(f"Correct value matches: {correct_answer[:70]}" if (allow_reveal_answer and correct_answer) else evidence_sent[:110]),
+            ).model_dump()
+
+    # 4. Comparison / Contrast OR Chosen wrong option vs Correct answer
+    vs_match = re.search(r"between\s+([A-Za-z0-9\s-]{2,26})\s+and\s+([A-Za-z0-9\s-]{2,26})", q_text, re.IGNORECASE)
+    is_compare_q = bool(
+        vs_match
+        or any(
+            k in q_low
+            for k in ("difference", "compare", "vs", "versus", "unlike", "whereas", "contrast", "instead of", "distinguish")
+        )
+    )
+    if is_compare_q or (allow_reveal_answer and chosen_answer and correct_answer and chosen_answer != correct_answer and len(ranked_sents) >= 1):
+        if vs_match:
+            left_lbl = vs_match.group(1).strip()[:28]
+            right_lbl = vs_match.group(2).strip()[:28]
+        elif allow_reveal_answer and chosen_answer and correct_answer and chosen_answer != correct_answer:
+            left_lbl = f"Chosen: {chosen_answer[:24]}"
+            right_lbl = f"Answer: {correct_answer[:24]}"
+        else:
+            left_lbl = opts[0][:28] if len(opts) >= 1 else "Concept A"
+            right_lbl = (correct_answer or (opts[1] if len(opts) >= 2 else "Concept B"))[:28]
+
+        rows = [
+            {
+                "aspect": _lt("Key Fact", "मुख्य तथ्य", "ಪ್ರಮುಖ ಅಂಶ"),
+                "left_val": _lt(chosen_answer[:60] if (allow_reveal_answer and chosen_answer) else (ranked_sents[1][:60] if len(ranked_sents) > 1 else left_lbl)),
+                "right_val": _lt(correct_answer[:60] if (allow_reveal_answer and correct_answer) else evidence_sent[:60]),
+                "winner": "right",
+            },
+            {
+                "aspect": _lt("Syllabus Rule", "पाठ नियम", "ಪಠ್ಯ ನಿಯಮ"),
+                "left_val": _lt("Does not satisfy all conditions asked" if (allow_reveal_answer and chosen_answer != correct_answer) else "Alternative case"),
+                "right_val": _lt(evidence_sent[:78]),
+                "winner": "right",
+            },
+        ]
+        verdict_en = (
+            f"'{correct_answer}' is justified because: {evidence_sent[:115]}"
+            if (allow_reveal_answer and correct_answer)
+            else evidence_sent[:120]
+        )
+        return VisualSpec(
+            template="concept_compare",
+            title=_lt(f"Compare & Justify: {heading}", f"तुलना और कारण: {heading}", f"ಹೋಲಿಕೆ ಮತ್ತು ಕಾರಣ: {heading}"),
+            caption=_lt(evidence_sent[:140]),
+            left_title=_lt(left_lbl),
+            right_title=_lt(right_lbl),
+            compare_rows=rows,
+            verdict=_lt(verdict_en),
+        ).model_dump()
+
+    # 5. Sequence / Pipeline / Algorithm / Cycle
+    is_sequence_q = any(
+        k in q_low
+        for k in (
+            "step", "steps", "order", "sequence", "stage", "stages", "cycle", "flow",
+            "process", "how does", "how do", "fifo", "lifo", "scheduling", "pipeline",
+            "phase", "lifecycle", "before", "after", "first", "then", "next", "execution",
+        )
+    )
+    if is_sequence_q:
+        is_cycle = any(k in q_low for k in ("cycle", "loop", "circular", "round robin"))
+        stage_sents = list(ranked_sents[:4])
+        if len(stage_sents) < 2 and stage_sents:
+            parts = [p.strip() for p in re.split(r"[,;]|\bthen\b|\band\b", stage_sents[0]) if len(p.strip()) >= 8]
+            if len(parts) >= 2:
+                stage_sents = parts[:4]
+        if len(stage_sents) < 2:
+            stage_sents = ["Analyze question input", evidence_sent[:100]]
+        nodes = []
+        for idx, s in enumerate(stage_sents):
+            short_lbl = " ".join(s.split()[:4]).strip(".,;:") or f"Stage {idx + 1}"
+            is_ans = bool(
+                allow_reveal_answer
+                and correct_answer
+                and any(tok in s.lower() for tok in re.findall(r"[A-Za-z0-9]{4,}", correct_answer.lower()))
+            )
+            nodes.append(
+                {
+                    "label": _lt(short_lbl[:26]),
+                    "badge": f"S{idx + 1}",
+                    "detail": _lt(s[:110]),
+                    "is_answer_step": is_ans,
+                }
+            )
+        if nodes and not any(n["is_answer_step"] for n in nodes):
+            nodes[-1]["is_answer_step"] = True
+        return VisualSpec(
+            template="sequence_flow",
+            title=_lt(f"{'Cycle' if is_cycle else 'Flow'}: {heading}", f"क्रमबद्ध प्रक्रिया: {heading}", f"ಹಂತ ಹಂತದ ಹರಿವು: {heading}"),
+            caption=_lt(evidence_sent[:140]),
+            nodes=nodes,
+            is_cycle=is_cycle,
+            verdict=_lt(f"Outcome justified: {correct_answer[:70]}" if (allow_reveal_answer and correct_answer) else evidence_sent[:110]),
+        ).model_dump()
+
+    # 6. Answer Proof / Option Elimination when options + correct answer are known
+    if allow_reveal_answer and len(opts) >= 2 and correct_answer:
+        checks = []
+        for opt in opts[:4]:
+            is_valid = opt.strip().lower() == correct_answer.strip().lower()
+            if is_valid:
+                reason = f"Matches syllabus evidence: {evidence_sent[:95]}"
+            elif chosen_answer and opt.strip().lower() == chosen_answer.strip().lower():
+                reason = f"Chosen option conflicts with syllabus rule: {evidence_sent[:85]}"
+            else:
+                reason = f"Does not match key requirement ({_extract_topic_focus(q_text, 'syllabus rule')[:45]})."
+            checks.append(
+                {
+                    "label": _lt(opt[:48]),
+                    "is_valid": is_valid,
+                    "reason": _lt(reason),
+                }
+            )
+        return VisualSpec(
+            template="answer_proof",
+            title=_lt(f"Answer Verification: {heading}", f"उत्तर सत्यापन: {heading}", f"ಉತ್ತರ ಪರಿಶೀಲನೆ: {heading}"),
+            caption=_lt(f"Click each option to inspect how the syllabus justifies '{correct_answer[:40]}'."),
+            rule_text=_lt(evidence_sent[:150]),
+            checks=checks,
+        ).model_dump()
+
+    # 7. Concept Map (Hub & Spoke Evidence Web)
+    center = correct_answer[:32] if (allow_reveal_answer and correct_answer) else _extract_topic_focus(q_text, source_filename or "Key Concept")[:32]
+    branch_sources = list(ranked_sents[:4])
+    if len(branch_sources) < 2 and branch_sources:
+        clauses = [c.strip() for c in re.split(r"[,;]|\band\b|\bwhile\b|\bthrough\b", branch_sources[0]) if len(c.strip()) >= 10]
+        if len(clauses) >= 2:
+            branch_sources = clauses[:4]
+    if len(branch_sources) < 2:
+        branch_sources = [evidence_sent, f"Focus: {_extract_topic_focus(q_text, 'Core rule')}"]
+    map_nodes = []
+    for idx, s in enumerate(branch_sources[:4]):
+        short_lbl = " ".join(s.split()[:4]).strip(".,;:") or f"Clue {idx + 1}"
+        map_nodes.append(
+            {
+                "label": _lt(short_lbl[:24]),
+                "detail": _lt(s[:125]),
+                "is_key": idx == 0,
+            }
+        )
     return VisualSpec(
-        template="process_transfer",
-        title=_lt(
-            f"Concept Flow: {heading}",
-            f"अवधारणा प्रवाह: {heading}",
-            f"ಪರಿಕಲ್ಪನಾ ಹರಿವು: {heading}",
-        ),
-        caption=_lt(
-            f"Step-by-step concept summary from {source_filename or 'the syllabus text'}.",
-            f"{source_filename or 'पाठ'} से चरण-दर-चरण अवधारणा सारांश।",
-            f"{source_filename or 'ಪಠ್ಯ'} ದಿಂದ ಹಂತ ಹಂತದ ಪರಿಕಲ್ಪನಾ ಸಾರಾಂಶ.",
-        ),
-        from_node=_lt(from_txt),
-        to_node=_lt(to_txt),
-        transfer_label=_lt("Leads to", "परिणाम", "ಫಲಿತಾಂಶ"),
-        steps=steps,
+        template="concept_map",
+        title=_lt(f"Concept Web: {heading}", f"अवधारणा मानचित्र: {heading}", f"ಪರಿಕಲ್ಪನಾ ಜಾಲ: {heading}"),
+        caption=_lt(f"Explore each connected branch to see how the syllabus supports the answer."),
+        center_label=_lt(center),
+        map_nodes=map_nodes,
     ).model_dump()
 
 
@@ -221,6 +449,11 @@ def _normalize_visual_spec(raw: Any) -> dict | None:
         "mixed_number",
         "bar_breakdown",
         "process_transfer",
+        "concept_compare",
+        "sequence_flow",
+        "concept_map",
+        "answer_proof",
+        "timeline_axis",
     ):
         return None
 
@@ -256,6 +489,105 @@ def _normalize_visual_spec(raw: Any) -> dict | None:
         data["transfer_label"] = _coerce_lt(raw.get("transfer_label"), "Transfer")
         raw_steps = raw.get("steps") or []
         data["steps"] = [_coerce_lt(s) for s in raw_steps[:4] if s]
+    elif template == "concept_compare":
+        data["left_title"] = _coerce_lt(raw.get("left_title"), "Option A")
+        data["right_title"] = _coerce_lt(raw.get("right_title"), "Option B")
+        norm_rows = []
+        for r in (raw.get("compare_rows") or [])[:5]:
+            if not isinstance(r, dict):
+                continue
+            w = str(r.get("winner") or "right").strip().lower()
+            if w not in ("left", "right", "both"):
+                w = "right"
+            norm_rows.append(
+                {
+                    "aspect": _coerce_lt(r.get("aspect"), "Criteria"),
+                    "left_val": _coerce_lt(r.get("left_val"), "-"),
+                    "right_val": _coerce_lt(r.get("right_val"), "-"),
+                    "winner": w,
+                }
+            )
+        if not norm_rows:
+            return None
+        data["compare_rows"] = norm_rows
+        if raw.get("verdict"):
+            data["verdict"] = _coerce_lt(raw.get("verdict"))
+    elif template == "sequence_flow":
+        norm_nodes = []
+        for idx, n in enumerate((raw.get("nodes") or [])[:5]):
+            if not isinstance(n, dict):
+                continue
+            norm_nodes.append(
+                {
+                    "label": _coerce_lt(n.get("label"), f"Step {idx + 1}"),
+                    "badge": str(n.get("badge") or f"S{idx + 1}")[:8],
+                    "detail": _coerce_lt(n.get("detail"), ""),
+                    "is_answer_step": bool(n.get("is_answer_step", False)),
+                }
+            )
+        if not norm_nodes:
+            return None
+        data["nodes"] = norm_nodes
+        data["is_cycle"] = bool(raw.get("is_cycle", False))
+        if raw.get("verdict"):
+            data["verdict"] = _coerce_lt(raw.get("verdict"))
+    elif template == "concept_map":
+        data["center_label"] = _coerce_lt(raw.get("center_label"), "Core Concept")
+        norm_m = []
+        for idx, m in enumerate((raw.get("map_nodes") or [])[:5]):
+            if not isinstance(m, dict):
+                continue
+            norm_m.append(
+                {
+                    "label": _coerce_lt(m.get("label"), f"Point {idx + 1}"),
+                    "detail": _coerce_lt(m.get("detail"), ""),
+                    "is_key": bool(m.get("is_key", False)),
+                }
+            )
+        if not norm_m:
+            return None
+        data["map_nodes"] = norm_m
+    elif template == "answer_proof":
+        data["rule_text"] = _coerce_lt(raw.get("rule_text"), "Key rule from the syllabus.")
+        norm_c = []
+        for idx, c in enumerate((raw.get("checks") or [])[:4]):
+            if not isinstance(c, dict):
+                continue
+            norm_c.append(
+                {
+                    "label": _coerce_lt(c.get("label"), f"Option {idx + 1}"),
+                    "is_valid": bool(c.get("is_valid", False)),
+                    "reason": _coerce_lt(c.get("reason"), ""),
+                }
+            )
+        if len(norm_c) < 2:
+            return None
+        data["checks"] = norm_c
+    elif template == "timeline_axis":
+        data["axis_min_label"] = _coerce_lt(raw.get("axis_min_label"), "Start")
+        data["axis_max_label"] = _coerce_lt(raw.get("axis_max_label"), "End")
+        norm_mk = []
+        for idx, mk in enumerate((raw.get("markers") or [])[:6]):
+            if not isinstance(mk, dict):
+                continue
+            try:
+                pos = float(mk.get("position", (idx + 1) * 20))
+            except (TypeError, ValueError):
+                pos = float((idx + 1) * 20)
+            norm_mk.append(
+                {
+                    "label": _coerce_lt(mk.get("label"), f"Point {idx + 1}"),
+                    "position": max(4.0, min(96.0, pos)),
+                    "value_text": str(mk.get("value_text") or "")[:18],
+                    "is_answer": bool(mk.get("is_answer", False)),
+                    "detail": _coerce_lt(mk.get("detail"), ""),
+                }
+            )
+        if len(norm_mk) < 2:
+            return None
+        data["markers"] = norm_mk
+        if raw.get("verdict"):
+            data["verdict"] = _coerce_lt(raw.get("verdict"))
     elif template == "fraction_compare":
         data["left_numerator"] = max(1, int(raw.get("left_numerator") or 1))
         data["left_denominator"] = max(1, int(raw.get("left_denominator") or 4))
@@ -295,40 +627,61 @@ def generate_visual_spec_for_context(
     topic_or_question: str = "",
     source_filename: str = "",
     allow_llm: bool = True,
+    options: Optional[list[str]] = None,
+    correct_answer: str = "",
+    chosen_answer: str = "",
+    allow_reveal_answer: bool = True,
 ) -> dict | None:
     """
-    Generates a trilingual (en, hi, kn) VisualSpec JSON for an uploaded .txt context.
-    Falls back cleanly to a deterministic visual if LLM fails or is offline.
+    Generates a trilingual (en, hi, kn), question-adaptive VisualSpec JSON that justifies the answer.
+    Falls back cleanly to question-adaptive deterministic templates if LLM fails or is offline.
     """
-    if not context_text.strip():
+    if not context_text.strip() and not topic_or_question.strip():
         return None
 
     if allow_llm:
+        spoiler_instruction = (
+            "Explicitly justify WHY the correct answer works (and why the chosen/wrong option differs if given)."
+            if allow_reveal_answer
+            else "The student has NOT answered yet: visually teach the underlying rule/mechanism WITHOUT spoiling which quiz option letter/choice is final."
+        )
         sys_p = (
-            "You design compact educational SVG visual specs for Indian students. "
-            "Return ONLY valid JSON for ONE visual choosing the best template from: "
-            "'bar_breakdown' (for percentages/quantities/comparisons) or "
-            "'process_transfer' (for cause-effect, cycles, flows, definitions, conservation steps). "
-            "Every text field MUST be an object {\"en\": \"...\", \"hi\": \"...\", \"kn\": \"...\"} "
-            "with accurate English, Hindi (Devanagari), and Kannada (ಕನ್ನಡ script). Keep labels short (<= 5 words).\n"
-            "Schema for bar_breakdown: {\"template\": \"bar_breakdown\", \"title\": {\"en\",\"hi\",\"kn\"}, "
-            "\"caption\": {\"en\",\"hi\",\"kn\"}, \"bars\": [{\"label\": {\"en\",\"hi\",\"kn\"}, \"value\": number, \"unit\": \"%\"}]}.\n"
-            "Schema for process_transfer: {\"template\": \"process_transfer\", \"title\": {\"en\",\"hi\",\"kn\"}, "
-            "\"caption\": {\"en\",\"hi\",\"kn\"}, \"from_node\": {\"en\",\"hi\",\"kn\"}, \"to_node\": {\"en\",\"hi\",\"kn\"}, "
-            "\"transfer_label\": {\"en\",\"hi\",\"kn\"}, \"steps\": [{\"en\",\"hi\",\"kn\"}]}."
+            "You design question-specific interactive SVG visual specs for Indian school students. "
+            "Do NOT reuse the same template repeatedly — pick the ONE template that BEST matches this exact question and proves the answer:\n"
+            "1) 'concept_compare': side-by-side comparison / chosen-vs-correct contrast. Fields: left_title, right_title, compare_rows:[{aspect,left_val,right_val,winner:'left'|'right'|'both'}], verdict.\n"
+            "2) 'sequence_flow': 3-5 step execution/cycle/pipeline diagram. Fields: is_cycle (bool), nodes:[{label,badge,detail,is_answer_step:bool}], verdict.\n"
+            "3) 'concept_map': central concept + 3-5 evidence branches. Fields: center_label, map_nodes:[{label,detail,is_key:bool}].\n"
+            "4) 'answer_proof': rule + option/case verification cards (only when allow_reveal_answer is true and options exist). Fields: rule_text, checks:[{label,is_valid:bool,reason}].\n"
+            "5) 'timeline_axis': number line / chronological timeline / scale. Fields: axis_min_label, axis_max_label, markers:[{label,position(5-95),value_text,is_answer:bool,detail}], verdict.\n"
+            "6) 'bar_breakdown': quantitative % or metric bars. Fields: bars:[{label,value:number,unit,color}].\n\n"
+            f"Rule: {spoiler_instruction}\n"
+            "Every text field (title, caption, labels, details, verdict, rule_text, reason, etc.) MUST be {\"en\":\"...\",\"hi\":\"...\",\"kn\":\"...\"} "
+            "with accurate English, Hindi (Devanagari), and Kannada (ಕನ್ನಡ script). Return ONLY valid JSON."
+        )
+        opts_block = (
+            "Options: " + " | ".join(f"[{i}] {o}" for i, o in enumerate(options or []))
+            if options
+            else "Options: (open-ended Q&A)"
+        )
+        ans_block = (
+            f"Correct Answer: {correct_answer}\nStudent Chosen: {chosen_answer or 'N/A'}\n"
+            if allow_reveal_answer and correct_answer
+            else "Mode: Concept hint only (do NOT reveal correct option)\n"
         )
         usr_p = (
             f"Source File: {source_filename}\n"
-            f"Question/Topic: {topic_or_question[:220]}\n"
-            f"Syllabus Excerpt:\n{context_text.strip()[:1800]}"
+            f"Question: {topic_or_question[:320]}\n"
+            f"{opts_block}\n"
+            f"{ans_block}"
+            f"Syllabus Excerpt:\n{context_text.strip()[:1600]}"
         )
         raw_text, route, _ = generate_with_fallback(
             sys_p,
             usr_p,
-            max_tokens=1400,
+            max_tokens=1600,
             groq_timeout=12.0,
             json_mode=True,
-            temperature=0.1,
+            temperature=0.15,
         )
         if not route.startswith("offline_fallback"):
             try:
@@ -339,7 +692,15 @@ def generate_visual_spec_for_context(
             except Exception:
                 pass
 
-    return _deterministic_visual_from_text(context_text, topic_or_question, source_filename)
+    return _deterministic_visual_from_text(
+        context_text,
+        topic_or_question,
+        source_filename,
+        options=options,
+        correct_answer=correct_answer,
+        chosen_answer=chosen_answer,
+        allow_reveal_answer=allow_reveal_answer,
+    )
 
 
 def _best_matching_chunk(rows: list, query_text: str) -> dict:
@@ -381,7 +742,7 @@ def get_grounded_chunk(
     ).fetchone()
     if not row and rows:
         row = rows[0]
-    if not row:
+    if not row and syllabus_file == DEFAULT_SYLLABUS:
         row = cur.execute("SELECT * FROM chunks WHERE enabled = 1 ORDER BY id ASC LIMIT 1").fetchone()
     conn.close()
 
@@ -397,6 +758,79 @@ def get_grounded_chunk(
     return dict(row)
 
 
+_LOCAL_VERIFIED_MISC_EXPLANATIONS: dict[str, dict[str, str]] = {
+    "M1": {
+        "hi": (
+            "दो भिन्नों को जोड़ते समय सीधे अंश और हर दोनों को नहीं जोड़ा जाता। "
+            "पहले दोनों भिन्नों के बराबर हिस्से (समान हर) बनाएं—जैसे एक रोटी को पहले 6 बराबर टुकड़ों में बाँटना। "
+            "फिर समान हर को वैसे ही रखकर केवल ऊपर की संख्याएँ (अंश) जोड़ें और जांचें कि उत्तर कितना आता है।"
+        ),
+        "kn": (
+            "ಎರಡು ಭಿನ್ನರಾಶಿಗಳನ್ನು ಕೂಡಿಸುವಾಗ ಅಂಶ ಮತ್ತು ಛೇದ ಎರಡನ್ನೂ ನೇರವಾಗಿ ಕೂಡಿಸಬಾರದು. "
+            "ಮೊದಲು ಎರಡೂ ಭಿನ್ನರಾಶಿಗಳನ್ನು ಒಂದೇ ಸಮಾನ ಭಾಗಗಳಾಗಿ (ಸಮಾನ ಛೇದ) ಪರಿವರ್ತಿಸಿ—ಉದಾಹರಣೆಗೆ ಒಂದು ರೊಟ್ಟಿಯನ್ನು 6 ಸಮಾನ ತುಂಡುಗಳಾಗಿ ಮಾಡುವುದು. "
+            "ನಂತರ ಕೆಳಗಿನ ಸಂಖ್ಯೆಯನ್ನು (ಛೇದ) ಹಾಗೆಯೇ ಇಟ್ಟು, ಮೇಲಿನ ಸಂಖ್ಯೆಗಳನ್ನು (ಅಂಶ) ಮಾತ್ರ ಕೂಡಿಸಿ ಉತ್ತರವನ್ನು ಪರಿಶೀಲಿಸಿ."
+        ),
+    },
+    "M2": {
+        "hi": (
+            "जब हम एक ही पूरी रोटी को ज़्यादा बराबर टुकड़ों में बाँटते हैं, तो हर टुकड़ा छोटा हो जाता है। "
+            "इसलिए नीचे की संख्या (हर) बड़ी होने का मतलब यह नहीं है कि हिस्सा बड़ा है। "
+            "दोनों भिन्नों के प्रत्येक टुकड़े के आकार की तुलना करके देखें कि कौन-सा टुकड़ा बड़ा है।"
+        ),
+        "kn": (
+            "ಒಂದೇ ಪೂರ್ಣ ರೊಟ್ಟಿಯನ್ನು ಹೆಚ್ಚು ಸಮಾನ ತುಂಡುಗಳಾಗಿ ಕತ್ತರಿಸಿದಾಗ, ಪ್ರತಿಯೊಂದು ತುಂಡು ಚಿಕ್ಕದಾಗುತ್ತದೆ. "
+            "ಆದ್ದರಿಂದ ಕೆಳಗಿನ ಸಂಖ್ಯೆ (ಛೇದ) ದೊಡ್ಡದಾಗಿದ್ದರೆ ತುಂಡು ದೊಡ್ಡದಾಗುತ್ತದೆ ಎಂದರ್ಥವಲ್ಲ. "
+            "ಎರಡೂ ಭಿನ್ನರಾಶಿಗಳ ಪ್ರತಿಯೊಂದು ತುಂಡಿನ ಗಾತ್ರವನ್ನು ಹೋಲಿಸಿ ಯಾವುದು ದೊಡ್ಡದು ಎಂದು ಪರಿಶೀಲಿಸಿ."
+        ),
+    },
+    "M3": {
+        "hi": (
+            "मिश्रित भिन्न (जैसे 2 1/2) में दो भाग होते हैं: आगे लिखी पूरी संख्या (पूरे हिस्से) और उसके साथ का भिन्न भाग। "
+            "इसे पढ़ते या संख्या रेखा पर रखते समय केवल भिन्न भाग को न देखें, पूरे भाग को भी गिनें। "
+            "पहले पूरी इकाइयों को गिनें और फिर बचे हुए छोटे हिस्से को जोड़कर सोचें।"
+        ),
+        "kn": (
+            "ಮಿಶ್ರ ಭಿನ್ನರಾಶಿಯಲ್ಲಿ (ಉದಾಹರಣೆಗೆ 2 1/2) ಎರಡು ಭಾಗಗಳಿರುತ್ತವೆ: ಮುಂದೆ ಇರುವ ಪೂರ್ಣ ಸಂಖ್ಯೆ ಮತ್ತು ಅದರ ಜೊತೆಗಿರುವ ಭಿನ್ನರಾಶಿ ಭಾಗ. "
+            "ಓದುವಾಗ ಅಥವಾ ಲೆಕ್ಕ ಹಾಕುವಾಗ ಪೂರ್ಣ ಭಾಗವನ್ನು ಬಿಡಬೇಡಿ. "
+            "ಮೊದಲು ಪೂರ್ಣ ಘಟಕಗಳನ್ನು ಎಣಿಸಿ, ನಂತರ ಉಳಿದ ಭಾಗವನ್ನು ಸೇರಿಸಿ ಯೋಚಿಸಿ."
+        ),
+    },
+    "M4": {
+        "hi": (
+            "समतुल्य भिन्न बनाने के लिए अंश (ऊपर) और हर (नीचे) दोनों को एक ही संख्या से गुणा या भाग करना होता है। "
+            "केवल ऊपर या केवल नीचे बदलाव करने से भिन्न का मान बदल जाता है। "
+            "दोनों संख्याओं को समान गुणक से बदलकर जांचें कि दोनों हिस्से बराबर हैं या नहीं।"
+        ),
+        "kn": (
+            "ಸಮಾನ ಭಿನ್ನರಾಶಿ ಪಡೆಯಲು ಅಂಶ (ಮೇಲಿನ ಸಂಖ್ಯೆ) ಮತ್ತು ಛೇದ (ಕೆಳಗಿನ ಸಂಖ್ಯೆ) ಎರಡನ್ನೂ ಒಂದೇ ಸಂಖ್ಯೆಯಿಂದ ಗುಣಿಸಬೇಕು ಅಥವಾ ಭಾಗಿಸಬೇಕು. "
+            "ಕೇವಲ ಒಂದೇ ಸಂಖ್ಯೆಯನ್ನು ಬದಲಾಯಿಸಿದರೆ ಭಿನ್ನರಾಶಿಯ ಮೌಲ್ಯ ಬದಲಾಗುತ್ತದೆ. "
+            "ಮೇಲೆ ಮತ್ತು ಕೆಳಗೆ ಎರಡನ್ನೂ ಒಂದೇ ಸಂಖ್ಯೆಯಿಂದ ಗುಣಿಸಿ ಮೌಲ್ಯ ಸಮಾನವಾಗಿದೆಯೇ ಎಂದು ಪರಿಶೀಲಿಸಿ."
+        ),
+    },
+    "M5": {
+        "hi": (
+            "आपकी अवधारणा सही दिशा में है, बस बीच की गणना में एक छोटी सी चूक हो गई है। "
+            "अंतिम उत्तर चुनने से पहले हर चरण को एक बार रफ़ में ध्यान से लिखकर जांच लें। "
+            "समान हर और जोड़-घटाव के हर कदम को दोहराकर फिर प्रयास करें।"
+        ),
+        "kn": (
+            "ನಿಮ್ಮ ಆಲೋಚನಾ ವಿಧಾನ ಸರಿಯಾಗಿದೆ, ಆದರೆ ಲೆಕ್ಕಾಚಾರದ ಹಂತದಲ್ಲಿ ಸಣ್ಣ ತಪ್ಪು ಸಂಭವಿಸಿದೆ. "
+            "ಅಂತಿಮ ಉತ್ತರವನ್ನು ಆಯ್ಕೆ ಮಾಡುವ ಮೊದಲು ಪ್ರತಿಯೊಂದು ಹಂತವನ್ನು ಒಮ್ಮೆ ಬರೆದು ಪರಿಶೀಲಿಸಿ. "
+            "ಸಮಾನ ಛೇದ ಮತ್ತು ಸಂಕಲನ-ವ್ಯವಕಲನವನ್ನು ಹಂತ ಹಂತವಾಗಿ ಮತ್ತೊಮ್ಮೆ ಪರಿಶೀಲಿಸಿ ಪ್ರಯತ್ನಿಸಿ."
+        ),
+    },
+}
+
+
+def _is_weak_local_indic_model(route: str) -> bool:
+    """True when running locally on small English-centric models like llama3.2/llama3/phi."""
+    low = (route or "").lower()
+    if not low.startswith("ollama:"):
+        return False
+    strong_indic = ("gemma", "qwen", "aya", "mistral-large", "sarvam", "indic")
+    return not any(tag in low for tag in strong_indic)
+
+
 def build_tutor_explanation(
     student_id: str,
     misconception_id: str,
@@ -406,21 +840,47 @@ def build_tutor_explanation(
     source_filename: Optional[str] = None,
     chunk_id: Optional[int] = None,
     context_text: Optional[str] = None,
+    chosen_option_index: Optional[int] = None,
 ) -> dict:
     question_prompt = ""
+    question_prompt_en = ""
+    option_labels: list[str] = []
+    correct_answer = ""
+    chosen_answer = ""
     effective_file = source_filename or syllabus_file or DEFAULT_SYLLABUS
 
     if question_id is not None:
         conn = get_conn()
         q_row = conn.execute(
-            "SELECT syllabus_file, text_en, text_hi FROM questions WHERE id = ?",
+            "SELECT syllabus_file, text_en, text_hi, text_kn, options_json, correct_index FROM questions WHERE id = ?",
             (question_id,),
         ).fetchone()
         conn.close()
         if q_row:
             if not (source_filename or syllabus_file):
                 effective_file = q_row["syllabus_file"] or DEFAULT_SYLLABUS
-            question_prompt = q_row["text_hi"] if language == "hi" else q_row["text_en"]
+            question_prompt_en = str(q_row["text_en"] or "")
+            if language == "hi" and q_row["text_hi"]:
+                question_prompt = str(q_row["text_hi"])
+            elif language == "kn" and q_row["text_kn"]:
+                question_prompt = str(q_row["text_kn"])
+            else:
+                question_prompt = question_prompt_en
+            try:
+                opts_parsed = json.loads(q_row["options_json"] or "[]")
+                option_labels = [str(o.get("label") or "") for o in opts_parsed if isinstance(o, dict)]
+                c_idx = int(q_row["correct_index"])
+                if 0 <= c_idx < len(option_labels):
+                    correct_answer = option_labels[c_idx]
+                if chosen_option_index is not None and 0 <= chosen_option_index < len(option_labels):
+                    chosen_answer = option_labels[chosen_option_index]
+                else:
+                    for opt in opts_parsed:
+                        if isinstance(opt, dict) and opt.get("misconception_id") == misconception_id:
+                            chosen_answer = str(opt.get("label") or "")
+                            break
+            except Exception:
+                pass
 
     chunk: dict | None = None
     if chunk_id is not None:
@@ -433,28 +893,50 @@ def build_tutor_explanation(
                 effective_file = chunk.get("syllabus_file") or effective_file
 
     if chunk is None:
-        chunk = get_grounded_chunk(misconception_id, effective_file, question_prompt)
+        chunk = get_grounded_chunk(misconception_id, effective_file, question_prompt_en or question_prompt)
 
     effective_context = (context_text or "").strip()
-    cache_key = (effective_file, question_id, misconception_id, language, chunk["id"], effective_context[:120])
+    has_distinct_context = bool(
+        effective_context
+        and effective_context != question_prompt.strip()
+        and effective_context != question_prompt_en.strip()
+    )
+    cache_key = (
+        "v2",
+        effective_file,
+        question_id,
+        misconception_id,
+        chosen_option_index,
+        language,
+        chunk["id"],
+        effective_context[:120] if has_distinct_context else "",
+    )
     cached = get_cached_explanation(cache_key)
     cached_visual = get_cached_visual(cache_key)
 
     citation = f"{chunk['source_label']}, p. {chunk['page']}"
-    chunk_text_en = effective_context or chunk["text_en"]
-    chunk_text = chunk["text_hi"] if (language == "hi" and not effective_context) else chunk_text_en
+    chunk_text_en = effective_context if has_distinct_context else chunk["text_en"]
+    chunk_text = chunk["text_hi"] if (language == "hi" and not has_distinct_context) else chunk_text_en
     is_custom_txt = (
         effective_file != DEFAULT_SYLLABUS
         or chunk.get("concept_id") == "uploaded_syllabus"
-        or bool(effective_context)
+        or has_distinct_context
     )
 
     if cached:
         if cached_visual is None:
             cached_visual = (
-                _deterministic_visual_from_text(chunk_text_en, question_prompt, effective_file)
+                _deterministic_visual_from_text(
+                    chunk_text_en,
+                    question_prompt_en or question_prompt or misconception_id,
+                    effective_file,
+                    options=option_labels,
+                    correct_answer=correct_answer,
+                    chosen_answer=chosen_answer,
+                    allow_reveal_answer=True,
+                )
                 if is_custom_txt
-                else _deterministic_fraction_visual(misconception_id, question_prompt)
+                else _deterministic_fraction_visual(misconception_id, question_prompt_en or question_prompt)
             )
         return {
             "explanation": cached,
@@ -467,56 +949,87 @@ def build_tutor_explanation(
         }
 
     total_latency_ms = 0
-    if language == "kn":
+    en_text_for_visual = ""
+    if language in ("hi", "kn"):
+        # Always generate conceptual guidance in accurate English first so reasoning stays crisp
+        # (including on local Ollama), then handle Indic localization safely without hallucinations.
         en_sys = (
             "You are VidyaSetu, a warm Grade 6 math tutor for Indian students. "
             if not is_custom_txt
             else "You are VidyaSetu, a helpful school tutor for Indian students. "
         ) + (
             "Use ONLY the provided syllabus chunk to explain the concept behind the question. "
-            "Give a clear conceptual hint in 3-4 short English sentences—NEVER reveal the exact correct option directly."
+            "Give a clear conceptual hint in 2-3 short English sentences—NEVER reveal the exact correct option directly."
         )
         en_usr = (
-            (f"Question: {question_prompt}\n" if question_prompt else "")
+            (f"Question: {question_prompt_en or question_prompt}\n" if (question_prompt_en or question_prompt) else "")
             + f"Misconception ID: {misconception_id}\n"
             + f"Syllabus Chunk ({citation}): {chunk_text_en}\n"
-            + "Explain clearly in 3-4 short sentences."
+            + "Explain clearly in 2-3 short sentences."
         )
         en_text, route, latency_ms = generate_with_fallback(
             en_sys,
             en_usr,
-            max_tokens=360,
+            max_tokens=320,
             groq_timeout=12.0,
             language="en",
         )
+        en_text_for_visual = en_text
         total_latency_ms += latency_ms
+
+        curated_misc = (
+            _LOCAL_VERIFIED_MISC_EXPLANATIONS.get(misconception_id, {}).get(language)
+            if not is_custom_txt
+            else None
+        )
+
         if route.startswith("offline_fallback"):
-            text = _offline_guidance_fallback("", language="kn")
+            text = curated_misc or _offline_guidance_fallback("", language=language)
+        elif _is_weak_local_indic_model(route):
+            if curated_misc:
+                text = curated_misc
+            else:
+                cached_chunk_tr = str(
+                    (chunk.get("text_hi") if language == "hi" else chunk.get("text_kn")) or ""
+                ).strip()
+                header = (
+                    "स्थानीय ऑफ़लाइन मोड (स्पष्ट अवधारणा मार्गदर्शन):"
+                    if language == "hi"
+                    else "ಸ್ಥಳೀಯ ಆಫ್‌ಲೈನ್ ಮೋಡ್ (ಸ್ಪಷ್ಟ ಪರಿಕಲ್ಪನಾ ಮಾರ್ಗದರ್ಶನ):"
+                )
+                parts = [header, en_text]
+                if cached_chunk_tr and has_target_script(cached_chunk_tr, language):
+                    excerpt_label = "पाठ अंश" if language == "hi" else "ಪಠ್ಯದ ಮುಖ್ಯ ಅಂಶ"
+                    parts.append(f"{excerpt_label}: {cached_chunk_tr[:280]}")
+                text = "\n\n".join(parts)
         else:
-            tr_text, tr_route, tr_ms = _translate_grounded_answer(en_text, "kn")
+            tr_text, tr_route, tr_ms = _translate_grounded_answer(
+                en_text,
+                language,
+                compact=route.startswith("ollama:"),
+            )
             total_latency_ms += tr_ms
-            if tr_route.startswith("offline_fallback"):
-                text = en_text
+            if tr_route.startswith("offline_fallback") or not has_target_script(tr_text, language):
+                text = curated_misc or en_text
             else:
                 text = tr_text
                 route = tr_route
     else:
-        lang_name = "Hindi (Devanagari)" if language == "hi" else "English"
         if not is_custom_txt:
             system_prompt = (
-                f"You are VidyaSetu, a warm Grade 6 math tutor for Indian students. Respond in {lang_name}. "
+                "You are VidyaSetu, a warm Grade 6 math tutor for Indian students. Respond in English. "
                 "Use ONLY the provided syllabus chunk. Include a relatable Indian everyday example (roti, laddoo, or idli). "
                 "Give conceptual steps and a hint—NEVER give the final answer directly."
             )
         else:
             system_prompt = (
-                f"You are VidyaSetu, a helpful school tutor for Indian students. Respond in {lang_name}. "
+                "You are VidyaSetu, a helpful school tutor for Indian students. Respond in English. "
                 "Use ONLY the provided syllabus chunk to explain the concept behind the question. "
                 "Give a clear conceptual hint—NEVER reveal the exact correct option directly."
             )
 
         user_prompt = (
-            f"Question: {question_prompt}\n" if question_prompt else ""
+            f"Question: {question_prompt_en or question_prompt}\n" if (question_prompt_en or question_prompt) else ""
         ) + (
             f"Misconception ID: {misconception_id}\n"
             f"Syllabus Chunk ({citation}): {chunk_text}\n"
@@ -528,21 +1041,31 @@ def build_tutor_explanation(
             user_prompt,
             max_tokens=320,
             groq_timeout=12.0,
-            language=language,
+            language="en",
         )
+        en_text_for_visual = text
         total_latency_ms += latency_ms
 
     if is_custom_txt:
+        visual_context = (
+            f"{en_text_for_visual}\n\n{chunk_text_en}"
+            if en_text_for_visual and not route.startswith("offline_fallback")
+            else chunk_text_en
+        )
         visual_spec = generate_visual_spec_for_context(
-            chunk_text_en,
-            question_prompt or misconception_id,
+            visual_context,
+            question_prompt_en or question_prompt or misconception_id,
             effective_file,
             allow_llm=route.startswith("groq:"),
+            options=option_labels,
+            correct_answer=correct_answer,
+            chosen_answer=chosen_answer,
+            allow_reveal_answer=True,
         )
     else:
-        visual_spec = _deterministic_fraction_visual(misconception_id, question_prompt)
+        visual_spec = _deterministic_fraction_visual(misconception_id, question_prompt_en or question_prompt)
 
-    if not route.startswith("offline_fallback"):
+    if not route.startswith("offline_fallback") and has_target_script(text, language):
         set_cached_explanation(cache_key, text)
         set_cached_visual(cache_key, visual_spec)
 
@@ -600,10 +1123,18 @@ def _extract_ascii_tokens(text: str) -> set[str]:
     }
 
 
+_QUERY_TRANS_CACHE: dict[str, str] = {}
+_QNA_CACHE: dict[tuple, dict] = {}
+
+
 def _translate_query_to_english(question: str) -> tuple[str, int]:
     """Translates non-English student questions into concise English for accurate syllabus search."""
     if not any(ord(ch) > 127 for ch in question):
         return question, 0
+
+    key = question.strip().lower()
+    if key in _QUERY_TRANS_CACHE:
+        return _QUERY_TRANS_CACHE[key], 0
 
     sys_p = (
         "Translate the student's question into clear, concise English. "
@@ -619,18 +1150,48 @@ def _translate_query_to_english(question: str) -> tuple[str, int]:
     )
     if route.startswith("offline_fallback") or not translated.strip():
         return question, latency_ms
-    return translated.strip(), latency_ms
+    clean = translated.strip()
+    _QUERY_TRANS_CACHE[key] = clean
+    return clean, latency_ms
 
 
-def _translate_grounded_answer(english_answer: str, language: str) -> tuple[str, str, int]:
+def _translate_grounded_answer(
+    english_answer: str,
+    language: str,
+    compact: bool = False,
+) -> tuple[str, str, int]:
     """Translates a verified English answer into accurate, natural Kannada or Hindi."""
+    if compact:
+        if language == "kn":
+            sys_p = (
+                "Translate the English answer accurately into natural Kannada (ಕನ್ನಡ script only). "
+                "Use standard academic terms: numerator = ಅಂಶ, denominator = ಛೇದ, fraction = ಭಿನ್ನರಾಶಿ, "
+                "equation = ಸಮೀಕರಣ, triangle = ತ್ರಿಭುಜ. Keep every fact exact and concise. Output ONLY the Kannada translation."
+            )
+        else:
+            sys_p = (
+                "Translate the English answer accurately into natural Hindi (Devanagari script only). "
+                "Use standard academic terms: numerator = अंश, denominator = हर, fraction = भिन्न, "
+                "equation = समीकरण, triangle = त्रिभुज. Keep every fact exact and concise. Output ONLY the Hindi translation."
+            )
+        return generate_with_fallback(
+            sys_p,
+            english_answer,
+            max_tokens=220,
+            groq_timeout=12.0,
+            language=language,
+            temperature=0.1,
+        )
+
     if language == "kn":
         sys_p = (
             "You are an expert English-to-Kannada academic translator for Indian school students (NCERT curriculum). "
             "Translate the given English answer into accurate, natural, grammatically clean Kannada (ಕನ್ನಡ script only). "
             "Preserve EVERY fact, number, list item, and concept faithfully without omitting or altering meaning. "
+            "Write fractions as plain 1/2, 1/3 (NEVER LaTeX like \\frac or \\(...\\)). "
             "Use natural, standard Kannada textbook vocabulary rather than literal word-by-word or phonetic guesses "
-            "(for example: barren land = ಬಂಜರು ಭೂಮಿ, waste land = ವ್ಯರ್ಥ ಭೂಮಿ, cultivation = ಕೃಷಿ / ಬೆಳೆ ಬೆಳೆಯಲು, "
+            "(for example: numerator = ಅಂಶ, denominator = ಛೇದ, common denominator = ಸಮಾನ ಛೇದ, fraction = ಭಿನ್ನರಾಶಿ, "
+            "barren land = ಬಂಜರು ಭೂಮಿ, waste land = ವ್ಯರ್ಥ ಭೂಮಿ, cultivation = ಕೃಷಿ / ಬೆಳೆ ಬೆಳೆಯಲು, "
             "land degradation = ಭೂ ಅವನತಿ ಅಥವಾ ಭೂ ಸವಕಳಿ, afforestation = ಅರಣ್ಯೀಕರಣ, thorny bushes = ಮುಳ್ಳಿನ ಪೊದೆಗಳು, "
             "sand dunes = ಮರಳು ದಿಬ್ಬಗಳು, arid areas = ಶುಷ್ಕ ಪ್ರದೇಶಗಳು, waste treatment = ತ್ಯಾಜ್ಯ ಸಂಸ್ಕರಣೆ). "
             "Never phonetically transliterate ordinary English words like 'barren' as 'ಬರ್ನ್', and never mix Devanagari or other scripts into the Kannada text. "
@@ -640,11 +1201,12 @@ def _translate_grounded_answer(english_answer: str, language: str) -> tuple[str,
         sys_p = (
             "You are an expert English-to-Hindi academic translator for Indian school students (NCERT curriculum). "
             "Translate the given English answer into accurate, natural, grammatically correct Hindi (Devanagari script only). "
+            "Write fractions as plain 1/2, 1/3 (NEVER LaTeX like \\frac or \\(...\\)). "
             "Preserve EVERY fact, number, list item, and concept faithfully without omitting or altering meaning. "
             "Output ONLY the Hindi translation with no extra commentary."
         )
 
-    return generate_with_fallback(
+    tr_text, tr_route, tr_ms = generate_with_fallback(
         sys_p,
         english_answer,
         max_tokens=900,
@@ -652,6 +1214,24 @@ def _translate_grounded_answer(english_answer: str, language: str) -> tuple[str,
         language=language,
         temperature=0.1,
     )
+    if language in ("hi", "kn") and not tr_route.startswith("offline_fallback") and not has_target_script(tr_text, language):
+        script_name = "Devanagari Hindi (हिन्दी)" if language == "hi" else "Kannada (ಕನ್ನಡ)"
+        retry_sys = (
+            f"CRITICAL INSTRUCTION: Output ONLY the translation in {script_name} script. "
+            "Do NOT output English words or sentences."
+        )
+        tr2, r2, ms2 = generate_with_fallback(
+            retry_sys,
+            f"Translate into {script_name}:\n{english_answer}",
+            max_tokens=900,
+            groq_timeout=12.0,
+            language=language,
+            temperature=0.1,
+        )
+        tr_ms += ms2
+        if not r2.startswith("offline_fallback") and has_target_script(tr2, language):
+            return tr2, r2, tr_ms
+    return tr_text, tr_route, tr_ms
 
 
 def _select_relevant_chunks(
@@ -693,16 +1273,15 @@ def _select_relevant_chunks(
 
     txt_path = SYLLABUS_DIR / safe_file
     if txt_path.exists():
-        try:
-            raw_text = txt_path.read_text(encoding="utf-8")
-        except UnicodeDecodeError:
-            raw_text = txt_path.read_text(encoding="latin-1")
+        raw_text = read_syllabus_file_text(txt_path)
+        label_prefix = "Uploaded PDF" if txt_path.suffix.lower() == ".pdf" else "Uploaded TXT"
+        shown_name = safe_file.split("__", 1)[-1] if "__" in safe_file else safe_file
         return [
             {
                 "id": None,
                 "text_en": raw_text.strip()[:max_chars],
                 "text_hi": raw_text.strip()[:max_chars],
-                "source_label": f"Uploaded TXT: {safe_file}",
+                "source_label": f"{label_prefix}: {shown_name}",
                 "page": 1,
                 "concept_id": "uploaded_syllabus",
             }
@@ -720,10 +1299,19 @@ def answer_student_question(
     context_text: Optional[str] = None,
 ) -> dict:
     safe_file = DEFAULT_SYLLABUS if syllabus_file == DEFAULT_SYLLABUS else Path(syllabus_file).name
+    q_cache_key = (safe_file, question.strip().lower(), language, chunk_id, (context_text or "")[:120])
+    if q_cache_key in _QNA_CACHE:
+        cached_res = dict(_QNA_CACHE[q_cache_key])
+        cached_res["route"] = f"cache({cached_res['route']})"
+        cached_res["latency_ms"] = 0
+        return cached_res
 
     conn = get_conn()
     explicit_chunk = (
-        conn.execute("SELECT * FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
+        conn.execute(
+            "SELECT * FROM chunks WHERE id = ? AND syllabus_file = ?",
+            (chunk_id, safe_file),
+        ).fetchone()
         if chunk_id is not None
         else None
     )
@@ -790,19 +1378,27 @@ def answer_student_question(
     )
     total_latency_ms = query_latency_ms + latency_ms
 
+    ans_lead = english_answer.split(".")[0][:80] if not route.startswith("offline_fallback") else ""
     visual_spec = (
-        _deterministic_visual_from_text(context_blob, search_question, safe_file)
+        _deterministic_visual_from_text(
+            context_blob,
+            search_question,
+            safe_file,
+            allow_reveal_answer=True,
+        )
         if route.startswith("offline_fallback")
         else generate_visual_spec_for_context(
             english_answer + "\n\n" + context_blob[:1200],
             search_question,
             safe_file,
             allow_llm=route.startswith("groq:"),
+            correct_answer=ans_lead,
+            allow_reveal_answer=True,
         )
     )
 
     if language == "en":
-        return {
+        res_en = {
             "answer": english_answer,
             "citation": citation,
             "syllabus_file": safe_file,
@@ -811,6 +1407,9 @@ def answer_student_question(
             "latency_ms": total_latency_ms,
             "visual_spec": visual_spec,
         }
+        if not route.startswith("offline_fallback"):
+            _QNA_CACHE[q_cache_key] = dict(res_en)
+        return res_en
 
     if route.startswith("offline_fallback"):
         return {
@@ -824,17 +1423,21 @@ def answer_student_question(
         }
 
     # Step 2: Translate the verified English answer accurately into Kannada / Hindi.
-    translated_answer, trans_route, trans_latency = _translate_grounded_answer(english_answer, language)
+    translated_answer, trans_route, trans_latency = _translate_grounded_answer(
+        english_answer,
+        language,
+        compact=route.startswith("ollama:"),
+    )
     total_latency_ms += trans_latency
 
-    if trans_route.startswith("offline_fallback"):
+    if trans_route.startswith("offline_fallback") or not has_target_script(translated_answer, language):
         final_answer = english_answer
         final_route = f"{route} (translation_fallback)"
     else:
         final_answer = translated_answer
         final_route = trans_route
 
-    return {
+    res_out = {
         "answer": final_answer,
         "citation": citation,
         "syllabus_file": safe_file,
@@ -843,6 +1446,13 @@ def answer_student_question(
         "latency_ms": total_latency_ms,
         "visual_spec": visual_spec,
     }
+    if (
+        not final_route.startswith("offline_fallback")
+        and "(translation_fallback)" not in final_route
+        and has_target_script(final_answer, language)
+    ):
+        _QNA_CACHE[q_cache_key] = dict(res_out)
+    return res_out
 
 
 _FOLLOWUP_CHIP_BANKS: dict[str, dict[str, list[str]]] = {
@@ -1102,7 +1712,11 @@ def answer_tutor_followup(
             citation=citation,
         )
     elif language in ("hi", "kn"):
-        translated, tr_route, tr_ms = _translate_grounded_answer(english_reply, language)
+        translated, tr_route, tr_ms = _translate_grounded_answer(
+            english_reply,
+            language,
+            compact=route.startswith("ollama:"),
+        )
         total_ms += tr_ms
         if tr_route.startswith("offline_fallback"):
             final_reply = english_reply
@@ -1123,12 +1737,17 @@ def answer_tutor_followup(
     visual_spec: dict | None = None
     if not is_custom_txt and (diag_misc or wants_visual):
         visual_spec = _deterministic_fraction_visual(diag_misc or "M1", q_row["text_en"])
-    elif is_custom_txt and (wants_visual or len(turns) == 0):
+    elif is_custom_txt and (wants_visual or len(turns) == 0 or answered):
+        option_labels_fu = [str(o.get("label") or "") for o in options if isinstance(o, dict)]
         visual_spec = generate_visual_spec_for_context(
             f"{english_reply}\n\n{context_blob[:1200]}",
             f"{q_row['text_en']} — {search_msg}",
             safe_file,
             allow_llm=route.startswith("groq:") and not route.startswith("offline_fallback"),
+            options=option_labels_fu,
+            correct_answer=correct_label,
+            chosen_answer=chosen_label,
+            allow_reveal_answer=answered,
         )
 
     suggested = _build_suggested_followups(

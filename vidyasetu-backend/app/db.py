@@ -1,5 +1,8 @@
+import io
 import json
 import sqlite3
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -31,6 +34,43 @@ def _split_paragraphs(content: str) -> list[str]:
     return paragraphs
 
 
+def extract_pdf_text(raw_bytes: bytes) -> tuple[str, list[tuple[int, str]]]:
+    """Extracts readable text and (page_number, page_text) pairs from a PDF offline via pypdf."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(raw_bytes))
+    if getattr(reader, "is_encrypted", False):
+        try:
+            reader.decrypt("")
+        except Exception as exc:
+            raise ValueError("PDF is password-protected/encrypted. Please upload an unlocked PDF.") from exc
+
+    page_chunks: list[tuple[int, str]] = []
+    for page_num, page in enumerate(reader.pages, start=1):
+        txt = (page.extract_text() or "").strip()
+        if txt:
+            page_chunks.append((page_num, txt))
+
+    combined = "\n\n".join(txt for _, txt in page_chunks).strip()
+    if not combined:
+        raise ValueError(
+            "Could not extract readable text from this PDF (it may contain scanned images only). "
+            "Please upload a text-based PDF or .txt file."
+        )
+    return combined, page_chunks
+
+
+def read_syllabus_file_text(file_path: Path) -> str:
+    """Reads text from a stored .pdf or .txt syllabus file cleanly."""
+    if file_path.suffix.lower() == ".pdf":
+        combined, _ = extract_pdf_text(file_path.read_bytes())
+        return combined
+    try:
+        return file_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return file_path.read_text(encoding="latin-1")
+
+
 def init_db() -> None:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     SYLLABUS_DIR.mkdir(parents=True, exist_ok=True)
@@ -39,11 +79,23 @@ def init_db() -> None:
     cur = conn.cursor()
 
     cur.executescript("""
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('student', 'teacher')),
+            display_name TEXT NOT NULL,
+            avatar TEXT NOT NULL DEFAULT '🎓',
+            language TEXT NOT NULL DEFAULT 'en',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+
         CREATE TABLE IF NOT EXISTS students (
             id TEXT PRIMARY KEY,
             display_name TEXT NOT NULL,
             avatar TEXT NOT NULL,
-            language TEXT NOT NULL DEFAULT 'en'
+            language TEXT NOT NULL DEFAULT 'en',
+            email TEXT
         );
 
         CREATE TABLE IF NOT EXISTS syllabus_files (
@@ -65,7 +117,10 @@ def init_db() -> None:
             weight INTEGER NOT NULL DEFAULT 1,
             text_en TEXT NOT NULL,
             text_hi TEXT NOT NULL,
+            text_kn TEXT,
             options_json TEXT NOT NULL,
+            options_hi_json TEXT,
+            options_kn_json TEXT,
             correct_index INTEGER NOT NULL
         );
 
@@ -76,6 +131,7 @@ def init_db() -> None:
             misconception_tag TEXT NOT NULL,
             text_en TEXT NOT NULL,
             text_hi TEXT NOT NULL,
+            text_kn TEXT,
             source_label TEXT NOT NULL,
             page INTEGER NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1
@@ -147,11 +203,19 @@ def init_db() -> None:
     """)
 
     # Safe migrations for pre-existing vidyaloop.db files
+    _ensure_column(cur, "students", "email", "TEXT")
     _ensure_column(cur, "questions", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
+    _ensure_column(cur, "questions", "text_kn", "TEXT")
+    _ensure_column(cur, "questions", "options_hi_json", "TEXT")
+    _ensure_column(cur, "questions", "options_kn_json", "TEXT")
     _ensure_column(cur, "chunks", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
+    _ensure_column(cur, "chunks", "text_kn", "TEXT")
     _ensure_column(cur, "sessions", "syllabus_file", "TEXT NOT NULL DEFAULT 'default_fractions'")
     _ensure_column(cur, "responses", "is_adaptive", "INTEGER NOT NULL DEFAULT 0")
     _ensure_column(cur, "explanations", "visual_spec_json", "TEXT")
+
+    # Remove legacy hardcoded demo students that have no registered account email
+    cur.execute("DELETE FROM students WHERE email IS NULL OR TRIM(email) = ''")
 
     if cur.execute("SELECT COUNT(*) FROM settings").fetchone()[0] == 0:
         cur.execute(
@@ -161,18 +225,6 @@ def init_db() -> None:
                 json.dumps(["en", "hi"]),
                 "NCERT Class 6 Mathematics, Chapter: Fractions",
             ),
-        )
-
-    if cur.execute("SELECT COUNT(*) FROM students").fetchone()[0] == 0:
-        seed_students = [
-            ("asha", "Asha", "👧🏽", "hi"),
-            ("rahul", "Rahul", "👦🏽", "en"),
-            ("kavya", "Kavya", "👩🏽‍🎓", "hi"),
-            ("rohan", "Rohan", "🧑🏽‍🎓", "en"),
-        ]
-        cur.executemany(
-            "INSERT INTO students (id, display_name, avatar, language) VALUES (?, ?, ?, ?)",
-            seed_students,
         )
 
     if cur.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0:
@@ -373,11 +425,55 @@ def init_db() -> None:
     conn.close()
 
 
-def _index_chunks_for_file(cur: sqlite3.Cursor, safe_name: str, content: str) -> int:
+def _index_chunks_for_file(
+    cur: sqlite3.Cursor,
+    safe_name: str,
+    content: str,
+    display_name: Optional[str] = None,
+    page_chunks: Optional[list[tuple[int, str]]] = None,
+) -> int:
     cur.execute("DELETE FROM chunks WHERE syllabus_file = ?", (safe_name,))
-    paragraphs = _split_paragraphs(content)
+    label_name = display_name or safe_name
+    is_pdf = label_name.lower().endswith(".pdf")
+    source_prefix = "Uploaded PDF" if is_pdf else "Uploaded TXT"
+
+    items: list[tuple[int, str]] = []
+    if page_chunks:
+        for page_num, page_text in page_chunks:
+            paras = _split_paragraphs(page_text)
+            if len(paras) == 1 and len(paras[0]) > 1200:
+                text_block = paras[0]
+                for offset in range(0, len(text_block), 1000):
+                    part = text_block[offset : offset + 1000].strip()
+                    if len(part) >= 20:
+                        items.append((page_num, part))
+            else:
+                for p in paras:
+                    items.append((page_num, p))
+    else:
+        for idx, para in enumerate(_split_paragraphs(content), start=1):
+            items.append((idx, para))
+
+    from app.question_gen import _BOILERPLATE_HINTS, is_boilerplate_block
+
+    substantive_items = [
+        (pg, para)
+        for pg, para in items
+        if not is_boilerplate_block(para)
+        and not any(marker in para.lower() for marker in _BOILERPLATE_HINTS)
+    ]
+    if substantive_items:
+        items = substantive_items
+
+    max_chunks = 45
+    if len(items) > max_chunks:
+        step = len(items) / float(max_chunks)
+        sampled = [items[min(len(items) - 1, int(i * step))] for i in range(max_chunks)]
+    else:
+        sampled = items
+
     inserted = 0
-    for idx, para in enumerate(paragraphs[:20], start=1):
+    for idx, (page_num, para) in enumerate(sampled, start=1):
         misc_tag = MISC_TAGS[(idx - 1) % len(MISC_TAGS)]
         cur.execute(
             """
@@ -390,8 +486,8 @@ def _index_chunks_for_file(cur: sqlite3.Cursor, safe_name: str, content: str) ->
                 misc_tag,
                 para[:1200],
                 para[:1200],
-                f"Uploaded TXT: {safe_name}",
-                idx,
+                f"{source_prefix}: {label_name}",
+                page_num,
             ),
         )
         inserted += 1
@@ -403,8 +499,13 @@ def _save_questions_for_file(cur: sqlite3.Cursor, safe_name: str, generated: lis
     for q in generated:
         cur.execute(
             """
-            INSERT INTO questions (syllabus_file, phase, concept_id, tier, weight, text_en, text_hi, options_json, correct_index)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO questions (
+                syllabus_file, phase, concept_id, tier, weight,
+                text_en, text_hi, text_kn,
+                options_json, options_hi_json, options_kn_json,
+                correct_index
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 safe_name,
@@ -414,29 +515,58 @@ def _save_questions_for_file(cur: sqlite3.Cursor, safe_name: str, generated: lis
                 q["weight"],
                 q["text_en"],
                 q["text_hi"],
+                q.get("text_kn"),
                 q["options_json"],
+                q.get("options_hi_json"),
+                q.get("options_kn_json"),
                 q["correct_index"],
             ),
         )
     return len(generated)
 
 
-def ingest_teacher_txt(filename: str, content: str, topic: Optional[str] = None) -> dict:
+def ingest_teacher_txt(
+    filename: str,
+    content: str,
+    topic: Optional[str] = None,
+    classroom_id: Optional[str] = None,
+    uploaded_by: Optional[str] = None,
+    raw_bytes: Optional[bytes] = None,
+    page_chunks: Optional[list[tuple[int, str]]] = None,
+    num_questions: int = 6,
+) -> dict:
     from app.question_gen import generate_questions_from_text
 
-    safe_name = Path(filename).name
-    saved_path = SYLLABUS_DIR / safe_name
-    saved_path.write_text(content, encoding="utf-8")
+    display_name = Path(filename).name
+    clean_cls_id = (classroom_id or "").strip() or None
+    storage_name = f"{clean_cls_id}__{display_name}" if clean_cls_id else display_name
 
-    first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), safe_name)
-    effective_topic = (topic or "").strip() or (first_line[:80] if len(first_line) <= 80 else safe_name)
+    saved_path = SYLLABUS_DIR / storage_name
+    if raw_bytes is not None and display_name.lower().endswith(".pdf"):
+        saved_path.write_bytes(raw_bytes)
+    else:
+        saved_path.write_text(content, encoding="utf-8")
 
-    generated_qs, route, latency_ms = generate_questions_from_text(safe_name, effective_topic, content)
+    first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), display_name)
+    effective_topic = (topic or "").strip() or (first_line[:80] if len(first_line) <= 80 else display_name)
+
+    generated_qs, route, latency_ms = generate_questions_from_text(
+        display_name,
+        effective_topic,
+        content,
+        num_questions=num_questions,
+    )
 
     conn = get_conn()
     cur = conn.cursor()
-    chunk_count = _index_chunks_for_file(cur, safe_name, content)
-    question_count = _save_questions_for_file(cur, safe_name, generated_qs)
+    chunk_count = _index_chunks_for_file(
+        cur,
+        storage_name,
+        content,
+        display_name=display_name,
+        page_chunks=page_chunks,
+    )
+    question_count = _save_questions_for_file(cur, storage_name, generated_qs)
 
     cur.execute(
         """
@@ -449,14 +579,40 @@ def ingest_teacher_txt(filename: str, content: str, topic: Optional[str] = None)
             route = excluded.route,
             created_at = CURRENT_TIMESTAMP
         """,
-        (safe_name, effective_topic, chunk_count, question_count, route),
+        (storage_name, effective_topic, chunk_count, question_count, route),
     )
-    cur.execute("UPDATE settings SET active_topic = ?, grounding_source = ? WHERE id = 1", (effective_topic, safe_name))
+
+    if clean_cls_id:
+        now_iso = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+        cur.execute(
+            """
+            INSERT INTO classroom_files (id, classroom_id, syllabus_file, display_filename, topic, uploaded_by, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(classroom_id, syllabus_file) DO UPDATE SET
+                display_filename = excluded.display_filename,
+                topic = excluded.topic,
+                uploaded_by = excluded.uploaded_by,
+                created_at = excluded.created_at
+            """,
+            (
+                f"cf_{uuid.uuid4().hex[:12]}",
+                clean_cls_id,
+                storage_name,
+                display_name,
+                effective_topic,
+                uploaded_by,
+                now_iso,
+            ),
+        )
+    else:
+        cur.execute("UPDATE settings SET active_topic = ?, grounding_source = ? WHERE id = 1", (effective_topic, storage_name))
 
     conn.commit()
     conn.close()
     return {
-        "filename": safe_name,
+        "filename": storage_name,
+        "display_filename": display_name,
+        "classroom_id": clean_cls_id,
         "topic": effective_topic,
         "chunks_created": chunk_count,
         "questions_created": question_count,
@@ -485,10 +641,7 @@ def ensure_syllabus_questions(filename: str) -> dict:
     if not txt_path.exists():
         raise FileNotFoundError(f"Syllabus file '{safe_name}' not found.")
 
-    try:
-        content = txt_path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        content = txt_path.read_text(encoding="latin-1")
+    content = read_syllabus_file_text(txt_path)
 
     topic = row["topic"] if row else safe_name
     generated_qs, route, latency_ms = generate_questions_from_text(safe_name, topic, content)
@@ -522,18 +675,144 @@ def ensure_syllabus_questions(filename: str) -> dict:
     }
 
 
-def list_syllabus_files() -> list[dict]:
+def list_file_chapters(syllabus_file: str) -> list[str]:
+    """Returns detected chapters/sections for a stored syllabus file."""
+    from app.question_gen import list_chapters_for_text
+
+    safe_name = Path(syllabus_file).name if syllabus_file != DEFAULT_SYLLABUS else DEFAULT_SYLLABUS
+    file_path = SYLLABUS_DIR / safe_name
+    if not file_path.exists():
+        return []
+    try:
+        content = read_syllabus_file_text(file_path)
+        return list_chapters_for_text(content)
+    except Exception:
+        return []
+
+
+def regenerate_questions_for_file(
+    syllabus_file: str,
+    num_questions: int = 6,
+    topic: Optional[str] = None,
+    chapter: Optional[str] = None,
+) -> dict:
+    """Re-indexes chunks (filtering boilerplate) and regenerates N concept questions for an existing file."""
+    from app.question_gen import generate_questions_from_text
+
+    safe_name = Path(syllabus_file).name if syllabus_file != DEFAULT_SYLLABUS else DEFAULT_SYLLABUS
+    file_path = SYLLABUS_DIR / safe_name
+    if not file_path.exists():
+        raise FileNotFoundError(f"Syllabus file '{safe_name}' not found.")
+
+    page_chunks = None
+    if file_path.suffix.lower() == ".pdf":
+        content, page_chunks = extract_pdf_text(file_path.read_bytes())
+    else:
+        content = read_syllabus_file_text(file_path)
+
     conn = get_conn()
-    rows = conn.execute(
-        """
-        SELECT id, filename, topic, chunk_count, question_count, route, created_at
-        FROM syllabus_files
-        ORDER BY CASE WHEN filename = ? THEN 1 ELSE 0 END ASC, id DESC
-        """,
-        (DEFAULT_SYLLABUS,),
-    ).fetchall()
+    row = conn.execute("SELECT topic FROM syllabus_files WHERE filename = ?", (safe_name,)).fetchone()
+    cf_row = conn.execute("SELECT display_filename FROM classroom_files WHERE syllabus_file = ?", (safe_name,)).fetchone()
     conn.close()
-    return [dict(r) for r in rows]
+
+    display_name = cf_row["display_filename"] if cf_row and cf_row["display_filename"] else safe_name
+    effective_topic = (topic or "").strip() or (row["topic"] if row else display_name)
+
+    generated_qs, route, latency_ms = generate_questions_from_text(
+        display_name,
+        effective_topic,
+        content,
+        num_questions=num_questions,
+        chapter_filter=chapter or "",
+    )
+
+    conn = get_conn()
+    cur = conn.cursor()
+    chunk_count = _index_chunks_for_file(
+        cur,
+        safe_name,
+        content,
+        display_name=display_name,
+        page_chunks=page_chunks,
+    )
+    question_count = _save_questions_for_file(cur, safe_name, generated_qs)
+    cur.execute(
+        """
+        UPDATE syllabus_files
+        SET topic = ?, chunk_count = ?, question_count = ?, route = ?
+        WHERE filename = ?
+        """,
+        (effective_topic, chunk_count, question_count, route, safe_name),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "filename": safe_name,
+        "display_filename": display_name,
+        "topic": effective_topic,
+        "chunks_created": chunk_count,
+        "questions_created": question_count,
+        "route": route,
+        "latency_ms": latency_ms,
+    }
+
+
+def list_syllabus_files(
+    classroom_id: Optional[str] = None,
+    teacher_id: Optional[str] = None,
+) -> list[dict]:
+    conn = get_conn()
+    try:
+        if classroom_id and classroom_id.strip():
+            rows = conn.execute(
+                """
+                SELECT sf.id, sf.filename,
+                       COALESCE(cf.display_filename, sf.filename) AS display_filename,
+                       sf.topic, sf.chunk_count, sf.question_count, sf.route, sf.created_at,
+                       cf.classroom_id, c.join_code, c.subject_name
+                FROM classroom_files cf
+                JOIN syllabus_files sf ON sf.filename = cf.syllabus_file
+                LEFT JOIN classrooms c ON c.id = cf.classroom_id
+                WHERE cf.classroom_id = ?
+                ORDER BY cf.created_at DESC, sf.id DESC
+                """,
+                (classroom_id.strip(),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        if teacher_id and teacher_id.strip():
+            rows = conn.execute(
+                """
+                SELECT sf.id, sf.filename,
+                       COALESCE(cf.display_filename, sf.filename) AS display_filename,
+                       sf.topic, sf.chunk_count, sf.question_count, sf.route, sf.created_at,
+                       cf.classroom_id, c.join_code, c.subject_name
+                FROM classroom_files cf
+                JOIN syllabus_files sf ON sf.filename = cf.syllabus_file
+                LEFT JOIN classrooms c ON c.id = cf.classroom_id
+                WHERE cf.uploaded_by = ? OR c.teacher_id = ?
+                ORDER BY cf.created_at DESC, sf.id DESC
+                """,
+                (teacher_id.strip(), teacher_id.strip()),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+        rows = conn.execute(
+            """
+            SELECT sf.id, sf.filename,
+                   COALESCE(cf.display_filename, sf.filename) AS display_filename,
+                   sf.topic, sf.chunk_count, sf.question_count, sf.route, sf.created_at,
+                   cf.classroom_id, c.join_code, c.subject_name
+            FROM syllabus_files sf
+            LEFT JOIN classroom_files cf ON cf.syllabus_file = sf.filename
+            LEFT JOIN classrooms c ON c.id = cf.classroom_id
+            ORDER BY CASE WHEN sf.filename = ? THEN 1 ELSE 0 END ASC, sf.id DESC
+            """,
+            (DEFAULT_SYLLABUS,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
 
 
 
