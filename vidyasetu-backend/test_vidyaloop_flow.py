@@ -1,4 +1,5 @@
 import io
+import uuid
 import httpx
 
 BASE_URL = "http://127.0.0.1:8000"
@@ -22,6 +23,10 @@ def run_full_flow() -> None:
         "A mixed fraction such as 2 1/2 means 2 whole items plus 1/2 item."
     )
 
+    run_tag = uuid.uuid4().hex[:8]
+    student_email = f"student_{run_tag}@school.edu"
+    teacher_email = f"teacher_{run_tag}@school.edu"
+
     with httpx.Client(base_url=BASE_URL, timeout=120.0) as client:
         health = assert_status(
             client.get("/api/health/llm", params={"force": "true"}),
@@ -29,6 +34,79 @@ def run_full_flow() -> None:
             "initial health check",
         )
         print("0. Router health:", health)
+
+        # 0a. Register & login student + teacher accounts, verify no hardcoded demo students remain
+        stud_reg = assert_status(
+            client.post(
+                "/api/auth/register",
+                json={
+                    "email": student_email,
+                    "password": "password123",
+                    "display_name": "Aarav Test",
+                    "role": "student",
+                    "language": "hi",
+                },
+            ),
+            200,
+            "register student",
+        )
+        student_id = stud_reg["user"]["id"]
+        student_token = stud_reg["token"]
+
+        teach_reg = assert_status(
+            client.post(
+                "/api/auth/register",
+                json={
+                    "email": teacher_email,
+                    "password": "password123",
+                    "display_name": "Meera Teacher",
+                    "role": "teacher",
+                    "language": "en",
+                },
+            ),
+            200,
+            "register teacher",
+        )
+        teacher_token = teach_reg["token"]
+
+        login_res = assert_status(
+            client.post(
+                "/api/auth/login",
+                json={"email": student_email, "password": "password123", "role": "student"},
+            ),
+            200,
+            "login student",
+        )
+        assert login_res["user"]["id"] == student_id
+
+        assert_status(
+            client.post(
+                "/api/auth/login",
+                json={"email": student_email, "password": "wrong", "role": "student"},
+            ),
+            401,
+            "reject invalid password",
+        )
+        assert_status(
+            client.post(
+                "/api/auth/login",
+                json={"email": student_email, "password": "password123", "role": "teacher"},
+            ),
+            403,
+            "reject wrong role",
+        )
+
+        me_res = assert_status(
+            client.get("/api/auth/me", headers={"Authorization": f"Bearer {student_token}"}),
+            200,
+            "auth me",
+        )
+        assert me_res["user"]["email"] == student_email
+
+        studs = assert_status(client.get("/api/students"), 200, "list students")["students"]
+        stud_ids = {s["id"] for s in studs}
+        assert student_id in stud_ids
+        assert not ({"asha", "rahul", "kavya", "rohan"} & stud_ids), f"Hardcoded students found: {stud_ids}"
 
         files = {
             "file": (
@@ -39,7 +117,12 @@ def run_full_flow() -> None:
         }
         data = {"topic": "Class 6 Mathematics - Fractions"}
         upload_res = assert_status(
-            client.post("/teacher/upload-txt", files=files, data=data),
+            client.post(
+                "/teacher/upload-txt",
+                files=files,
+                data=data,
+                headers={"Authorization": f"Bearer {teacher_token}"},
+            ),
             200,
             "teacher upload txt",
         )
@@ -50,7 +133,7 @@ def run_full_flow() -> None:
         pre_start = assert_status(
             client.post(
                 "/api/session/start",
-                json={"student_id": "asha", "phase": "pre", "language": "hi"},
+                json={"student_id": student_id, "phase": "pre", "language": "hi"},
             ),
             200,
             "start pre-test",
@@ -85,7 +168,7 @@ def run_full_flow() -> None:
             client.post(
                 "/api/tutor/explain",
                 json={
-                    "student_id": "asha",
+                    "student_id": student_id,
                     "question_id": first_q["id"],
                     "misconception_id": "M1",
                     "language": "hi",
@@ -116,7 +199,7 @@ def run_full_flow() -> None:
                 client.post(
                     "/api/tutor/explain",
                     json={
-                        "student_id": "asha",
+                        "student_id": student_id,
                         "misconception_id": misc_id,
                         "language": lang,
                     },
@@ -132,7 +215,7 @@ def run_full_flow() -> None:
             client.post(
                 "/api/tutor/explain",
                 json={
-                    "student_id": "asha",
+                    "student_id": student_id,
                     "misconception_id": "M1",
                     "language": "kn",
                     "source_filename": "fractions_notes.txt",
@@ -148,13 +231,18 @@ def run_full_flow() -> None:
             "fraction_compare",
             "fraction_add",
             "mixed_number",
+            "concept_compare",
+            "sequence_flow",
+            "concept_map",
+            "answer_proof",
+            "timeline_axis",
         )
 
         ask_res = assert_status(
             client.post(
                 "/api/student/ask",
                 json={
-                    "student_id": "asha",
+                    "student_id": student_id,
                     "syllabus_file": "fractions_notes.txt",
                     "question": "Why is 1/8 smaller than 1/4?",
                     "language": "kn",
@@ -171,7 +259,7 @@ def run_full_flow() -> None:
             client.post(
                 "/api/tutor/followup",
                 json={
-                    "student_id": "asha",
+                    "student_id": student_id,
                     "session_id": pre_session_id,
                     "question_id": first_q["id"],
                     "user_message": "Why is my answer wrong?",
@@ -192,7 +280,7 @@ def run_full_flow() -> None:
             client.post(
                 "/api/tutor/followup",
                 json={
-                    "student_id": "asha",
+                    "student_id": student_id,
                     "session_id": pre_session_id,
                     "question_id": first_q["id"],
                     "user_message": "ಇದಕ್ಕೆ ನಿಜ ಜೀವನದ ಉದಾಹರಣೆ ತೋರಿಸಿ",
@@ -213,11 +301,10 @@ def run_full_flow() -> None:
         assert len(fu_turn2["suggested_followups"]) >= 2
         print("3b. Follow-up multi-turn verified (en -> kn):", fu_turn2["route"])
 
-        # Use a unique student_id per run or check after answering post-test questions
         post_start = assert_status(
             client.post(
                 "/api/session/start",
-                json={"student_id": "asha", "phase": "post", "language": "hi"},
+                json={"student_id": student_id, "phase": "post", "language": "hi"},
             ),
             200,
             "start post-test",
@@ -242,14 +329,13 @@ def run_full_flow() -> None:
             assert post_ans["diagnosis"]["correct"] is True
 
         result_res = assert_status(
-            client.get("/api/result/asha"),
+            client.get(f"/api/result/{student_id}"),
             200,
             "student before/after result",
         )
         print("4. Pre/Post mastery delta:", result_res)
         assert result_res["post_score"] > result_res["pre_score"]
         assert result_res["delta"] > 0
-        print("4. Pre/Post mastery delta:", result_res)
 
         summary_res = assert_status(
             client.get("/api/teacher/summary"),
@@ -269,6 +355,7 @@ def run_full_flow() -> None:
                     "action": "approved",
                     "teacher_note": "Verified Hindi roti analogy.",
                 },
+                headers={"Authorization": f"Bearer {teacher_token}"},
             ),
             200,
             "teacher approve explanation",
@@ -277,12 +364,12 @@ def run_full_flow() -> None:
         print("5. Teacher approved explanation ID:", target_exp_id)
 
         audit_res = assert_status(
-            client.get("/api/audit", params={"student_id": "asha"}),
+            client.get("/api/audit", params={"student_id": student_id}),
             200,
             "audit log check",
         )
         routes_seen = [d["route"] for d in audit_res["decisions"]]
-        print("6. Recent routes in audit log for 'asha':", routes_seen)
+        print(f"6. Recent routes in audit log for '{student_id}':", routes_seen)
 
     print("\nALL FLOW CHECKS PASSED SUCCESSFULLY.")
 

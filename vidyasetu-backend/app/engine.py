@@ -80,6 +80,43 @@ def evaluate_answer(question_row: dict, chosen_index: int) -> dict:
     }
 
 
+def format_localized_question(q, language: str) -> dict:
+    """Formats a question row cleanly into 'en', 'hi', or 'kn' prompt + options."""
+    keys = q.keys() if hasattr(q, "keys") else ()
+    raw_opts = [opt["label"] for opt in json.loads(q["options_json"])]
+    prompt = q["text_en"]
+    options = raw_opts
+
+    if language == "hi":
+        if "text_hi" in keys and q["text_hi"]:
+            prompt = q["text_hi"]
+        if "options_hi_json" in keys and q["options_hi_json"]:
+            try:
+                hi_opts = json.loads(q["options_hi_json"])
+                if isinstance(hi_opts, list) and len(hi_opts) == len(raw_opts):
+                    options = [str(x) for x in hi_opts]
+            except Exception:
+                pass
+    elif language == "kn":
+        if "text_kn" in keys and q["text_kn"]:
+            prompt = q["text_kn"]
+        if "options_kn_json" in keys and q["options_kn_json"]:
+            try:
+                kn_opts = json.loads(q["options_kn_json"])
+                if isinstance(kn_opts, list) and len(kn_opts) == len(raw_opts):
+                    options = [str(x) for x in kn_opts]
+            except Exception:
+                pass
+
+    return {
+        "id": q["id"],
+        "concept_id": q["concept_id"],
+        "tier": q["tier"],
+        "prompt": prompt,
+        "options": options,
+    }
+
+
 def compute_weighted_score(session_id: int) -> float:
     conn = get_conn()
     cur = conn.cursor()
@@ -164,45 +201,42 @@ def select_next_item(
     if excluded:
         placeholders = ",".join("?" for _ in excluded)
         q = cur.execute(
-            f"SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            f"SELECT id, concept_id, tier, text_en, text_hi, text_kn, options_json, options_hi_json, options_kn_json FROM questions "
             f"WHERE syllabus_file = ? AND tier = ? AND id NOT IN ({placeholders}) ORDER BY id ASC LIMIT 1",
             (syllabus_file, tier, *excluded),
         ).fetchone()
         if not q:
             q = cur.execute(
-                f"SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+                f"SELECT id, concept_id, tier, text_en, text_hi, text_kn, options_json, options_hi_json, options_kn_json FROM questions "
                 f"WHERE syllabus_file = ? AND id NOT IN ({placeholders}) ORDER BY id ASC LIMIT 1",
                 (syllabus_file, *excluded),
             ).fetchone()
 
     if not q:
         q = cur.execute(
-            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            "SELECT id, concept_id, tier, text_en, text_hi, text_kn, options_json, options_hi_json, options_kn_json FROM questions "
             "WHERE syllabus_file = ? AND tier = ? ORDER BY id ASC LIMIT 1",
             (syllabus_file, tier),
         ).fetchone()
     if not q:
         q = cur.execute(
-            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions "
+            "SELECT id, concept_id, tier, text_en, text_hi, text_kn, options_json, options_hi_json, options_kn_json FROM questions "
             "WHERE syllabus_file = ? ORDER BY id ASC LIMIT 1",
             (syllabus_file,),
         ).fetchone()
-    if not q:
+    if not q and syllabus_file == "default_fractions":
         q = cur.execute(
-            "SELECT id, concept_id, tier, text_en, text_hi, options_json FROM questions ORDER BY id ASC LIMIT 1"
+            "SELECT id, concept_id, tier, text_en, text_hi, text_kn, options_json, options_hi_json, options_kn_json FROM questions ORDER BY id ASC LIMIT 1"
         ).fetchone()
     conn.close()
+
+    if not q:
+        raise ValueError(f"No questions found for syllabus '{syllabus_file}'.")
 
     return {
         "rule": rule,
         "tier": tier,
         "why_this_question": why,
         "hints_remaining": max(0, 3 - hints_used),
-        "question": {
-            "id": q["id"],
-            "concept_id": q["concept_id"],
-            "tier": q["tier"],
-            "prompt": q["text_hi"] if lang == "hi" else q["text_en"],
-            "options": [opt["label"] for opt in json.loads(q["options_json"])],
-        },
+        "question": format_localized_question(q, lang),
     }

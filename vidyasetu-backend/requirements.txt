@@ -7,3 +7,6 @@ pydantic
 python-dotenv
 piper-tts
 edge-tts
+faster-whisper
+av<17
+pypdf
