@@ -1,5 +1,35 @@
 export type Language = "en" | "hi" | "kn";
 export type AnswerLanguage = Language;
+export type UserRole = "student" | "teacher";
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  display_name: string;
+  avatar: string;
+  language: Language;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export interface RegisterPayload {
+  email: string;
+  password: string;
+  display_name: string;
+  role: UserRole;
+  language: Language;
+  avatar?: string;
+}
+
+export interface LoginPayload {
+  email: string;
+  password: string;
+  role?: UserRole;
+}
 
 export interface LocalizedText {
   en: string;
@@ -14,12 +44,51 @@ export interface VisualBarItem {
   color?: string | null;
 }
 
+export interface VisualCompareRow {
+  aspect: LocalizedText;
+  left_val: LocalizedText;
+  right_val: LocalizedText;
+  winner: "left" | "right" | "both";
+}
+
+export interface VisualStageNode {
+  label: LocalizedText;
+  badge?: string | null;
+  detail: LocalizedText;
+  is_answer_step?: boolean;
+}
+
+export interface VisualMapNode {
+  label: LocalizedText;
+  detail: LocalizedText;
+  is_key?: boolean;
+}
+
+export interface VisualCheckItem {
+  label: LocalizedText;
+  is_valid: boolean;
+  reason: LocalizedText;
+}
+
+export interface VisualMarkerItem {
+  label: LocalizedText;
+  position: number;
+  value_text?: string;
+  is_answer?: boolean;
+  detail: LocalizedText;
+}
+
 export type VisualTemplate =
   | "fraction_compare"
   | "fraction_add"
   | "mixed_number"
   | "bar_breakdown"
-  | "process_transfer";
+  | "process_transfer"
+  | "concept_compare"
+  | "sequence_flow"
+  | "concept_map"
+  | "answer_proof"
+  | "timeline_axis";
 
 export interface VisualSpec {
   template: VisualTemplate;
@@ -44,6 +113,19 @@ export interface VisualSpec {
   to_node?: LocalizedText | null;
   transfer_label?: LocalizedText | null;
   steps?: LocalizedText[];
+  left_title?: LocalizedText | null;
+  right_title?: LocalizedText | null;
+  compare_rows?: VisualCompareRow[];
+  verdict?: LocalizedText | null;
+  nodes?: VisualStageNode[];
+  is_cycle?: boolean;
+  center_label?: LocalizedText | null;
+  map_nodes?: VisualMapNode[];
+  rule_text?: LocalizedText | null;
+  checks?: VisualCheckItem[];
+  axis_min_label?: LocalizedText | null;
+  axis_max_label?: LocalizedText | null;
+  markers?: VisualMarkerItem[];
 }
 
 export interface Student {
@@ -61,9 +143,27 @@ export interface Question {
   options: string[];
 }
 
+export interface TeacherQuestion {
+  id: number;
+  syllabus_file: string;
+  phase: "pre" | "post";
+  tier: "Easy" | "Medium" | "Hard";
+  concept_id: string;
+  text_en: string;
+  text_hi?: string | null;
+  text_kn?: string | null;
+  options: string[];
+  correct_index: number;
+  misconception_tag: string;
+}
+
 export interface SyllabusFile {
   id: number;
   filename: string;
+  display_filename?: string;
+  classroom_id?: string | null;
+  join_code?: string | null;
+  subject_name?: string | null;
   topic: string;
   chunk_count: number;
   question_count: number;
@@ -71,10 +171,36 @@ export interface SyllabusFile {
   created_at: string;
 }
 
+export interface ClassroomInfo {
+  id: string;
+  subject_name: string;
+  topic: string;
+  grade: string | null;
+  section: string | null;
+  join_code: string;
+  teacher_id?: string | null;
+  teacher_name?: string | null;
+  created_at: string;
+  student_count: number;
+  joined_at?: string;
+}
+
+export interface ClassroomFileItem {
+  syllabus_file: string;
+  display_filename: string;
+  topic: string;
+  uploaded_by?: string | null;
+  created_at: string;
+  chunk_count?: number;
+  question_count?: number;
+  route?: string;
+}
+
 export interface SessionStartResponse {
   session_id: number;
   student_id: string;
   syllabus_file: string;
+  classroom_id?: string | null;
   phase: "pre" | "post";
   questions: Question[];
 }
@@ -124,6 +250,7 @@ export interface TutorFollowupRequest {
   misconception_id?: string | null;
   language: Language;
   source_filename?: string;
+  classroom_id?: string;
   history?: FollowupHistoryTurn[];
 }
 

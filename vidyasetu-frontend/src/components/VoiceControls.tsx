@@ -17,11 +17,14 @@ const VOICE_UI: Record<
     speak: string;
     stopTranscribe: string;
     transcribing: string;
+    recordingHint: string;
     listen: string;
     stopAudio: string;
     loadingAudio: string;
     noMic: string;
     micDenied: string;
+    micNotFound: string;
+    micBusy: string;
     emptyAudio: string;
     noBrowserVoice: string;
   }
@@ -29,38 +32,59 @@ const VOICE_UI: Record<
   en: {
     speak: "🎙️ Speak Question",
     stopTranscribe: "⏹️ Stop & Transcribe",
-    transcribing: "Transcribing...",
+    transcribing: "⏳ Transcribing...",
+    recordingHint: "Recording... click Stop & Transcribe when done.",
     listen: "🔊 Listen",
     stopAudio: "⏹️ Stop",
     loadingAudio: "Loading audio...",
-    noMic: "Microphone recording is not supported in this browser.",
-    micDenied: "Microphone permission was denied.",
+    noMic:
+      "Microphone recording requires HTTPS or localhost in this browser. You can type your question above.",
+    micDenied:
+      "Microphone access is blocked. Click the lock/site-settings icon in your browser's address bar → set Microphone to Allow → then click Speak Question again, or type your question.",
+    micNotFound:
+      "No microphone was detected. Connect a microphone or type your question above.",
+    micBusy:
+      "Microphone is busy in another app. Close it and click Speak Question to retry.",
     emptyAudio: "No audio captured. Please try speaking again.",
     noBrowserVoice:
-      "No English voice installed in this browser/OS. Configure PIPER_MODEL_EN for offline audio.",
+      "No English voice installed in this browser/OS. Configure PIPER_EN_MODEL for offline audio.",
   },
   hi: {
     speak: "🎙️ बोलकर पूछें",
     stopTranscribe: "⏹️ रोकें और लिखें",
-    transcribing: "लिखा जा रहा है...",
+    transcribing: "⏳ लिखा जा रहा है...",
+    recordingHint: "रिकॉर्डिंग चालू है... पूरा होने पर 'रोकें और लिखें' दबाएँ।",
     listen: "🔊 सुनें",
     stopAudio: "⏹️ रोकें",
     loadingAudio: "ऑडियो लोड हो रहा है...",
-    noMic: "इस ब्राउज़र में माइक्रोफ़ोन रिकॉर्डिंग समर्थित नहीं है।",
-    micDenied: "माइक्रोफ़ोन की अनुमति नहीं मिली।",
+    noMic:
+      "इस ब्राउज़र में माइक्रोफ़ोन रिकॉर्डिंग के लिए HTTPS या localhost आवश्यक है। आप ऊपर टाइप भी कर सकते हैं।",
+    micDenied:
+      "माइक्रोफ़ोन अनुमति ब्लॉक है। ब्राउज़र के एड्रेस बार में लॉक/साइट-सेटिंग्स आइकन पर क्लिक करें → Microphone को Allow करें → फिर से 'बोलकर पूछें' दबाएँ, या ऊपर टाइप करें।",
+    micNotFound:
+      "कोई माइक्रोफ़ोन नहीं मिला। माइक्रोफ़ोन जोड़ें या ऊपर अपना प्रश्न टाइप करें।",
+    micBusy:
+      "माइक्रोफ़ोन किसी अन्य ऐप में उपयोग हो रहा है। उसे बंद करके पुनः प्रयास करें।",
     emptyAudio: "कोई आवाज़ रिकॉर्ड नहीं हुई। कृपया फिर से बोलें।",
     noBrowserVoice:
-      "इस डिवाइस पर हिंदी आवाज़ (TTS) उपलब्ध नहीं है। कृपया हिंदी वॉइस या PIPER_MODEL_HI सेट करें।",
+      "इस डिवाइस पर हिंदी आवाज़ (TTS) उपलब्ध नहीं है। कृपया हिंदी वॉइस या PIPER_HI_MODEL सेट करें।",
   },
   kn: {
     speak: "🎙️ ಮಾತನಾಡಿ ಕೇಳಿ",
     stopTranscribe: "⏹️ ನಿಲ್ಲಿಸಿ ಮತ್ತು ಬರೆಯಿರಿ",
-    transcribing: "ಪಠ್ಯಕ್ಕೆ ಬದಲಾಯಿಸಲಾಗುತ್ತಿದೆ...",
+    transcribing: "⏳ ಪಠ್ಯಕ್ಕೆ ಬದಲಾಯಿಸಲಾಗುತ್ತಿದೆ...",
+    recordingHint: "ರೆಕಾರ್ಡಿಂಗ್ ನಡೆಯುತ್ತಿದೆ... ಮುಗಿದ ನಂತರ 'ನಿಲ್ಲಿಸಿ ಮತ್ತು ಬರೆಯಿರಿ' ಒತ್ತಿರಿ.",
     listen: "🔊 ಕೇಳಿ",
     stopAudio: "⏹️ ನಿಲ್ಲಿಸಿ",
     loadingAudio: "ಧ್ವನಿ ಸಿದ್ಧವಾಗುತ್ತಿದೆ...",
-    noMic: "ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಮೈಕ್ರೋಫೋನ್ ರೆಕಾರ್ಡಿಂಗ್ ಲಭ್ಯವಿಲ್ಲ.",
-    micDenied: "ಮೈಕ್ರೋಫೋನ್ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ.",
+    noMic:
+      "ಈ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ಮೈಕ್ರೋಫೋನ್ ರೆಕಾರ್ಡಿಂಗ್‌ಗೆ HTTPS ಅಥವಾ localhost ಅಗತ್ಯವಿದೆ. ನೀವು ಮೇಲೆ ಟೈಪ್ ಮಾಡಬಹುದು.",
+    micDenied:
+      "ಮೈಕ್ರೋಫೋನ್ ಅನುಮತಿ ನಿರಾಕರಿಸಲಾಗಿದೆ. ಬ್ರೌಸರ್ ವಿಳಾಸ ಪಟ್ಟಿಯಲ್ಲಿರುವ ಲಾಕ್/ಸೈಟ್-ಸೆಟ್ಟಿಂಗ್ಸ್ ಐಕಾನ್ ಒತ್ತಿ → Microphone ಅನ್ನು Allow ಮಾಡಿ → ನಂತರ 'ಮಾತನಾಡಿ ಕೇಳಿ' ಮತ್ತೆ ಒತ್ತಿರಿ, ಅಥವಾ ಮೇಲೆ ಟೈಪ್ ಮಾಡಿ.",
+    micNotFound:
+      "ಯಾವುದೇ ಮೈಕ್ರೋಫೋನ್ ಕಂಡುಬಂದಿಲ್ಲ. ಮೈಕ್ರೋಫೋನ್ ಸಂಪರ್ಕಿಸಿ ಅಥವಾ ಮೇಲೆ ಟೈಪ್ ಮಾಡಿ.",
+    micBusy:
+      "ಮೈಕ್ರೋಫೋನ್ ಮತ್ತೊಂದು ಆ್ಯಪ್‌ನಲ್ಲಿ ಬಳಕೆಯಲ್ಲಿದೆ. ಅದನ್ನು ಮುಚ್ಚಿ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     emptyAudio: "ಯಾವುದೇ ಧ್ವನಿ ದಾಖಲಾಗಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
     noBrowserVoice:
       "ಈ ಸಾಧನದಲ್ಲಿ ಕನ್ನಡ ಧ್ವನಿ (TTS) ಸ್ಥಾಪಿಸಲಾಗಿಲ್ಲ. ಕನ್ನಡ ಧ್ವನಿ ಅಥವಾ KANNADA_TTS_CMD ಅನ್ನು ಹೊಂದಿಸಿ.",
@@ -188,18 +212,26 @@ export function VoiceInputButton({
 
       recorder.start();
       setRecording(true);
+      reportHint(ui.recordingHint);
       timerRef.current = window.setTimeout(() => {
         stopRecording();
       }, MAX_RECORD_MS);
-    } catch {
+    } catch (err: unknown) {
       cleanupMedia();
       setRecording(false);
-      reportHint(ui.micDenied);
+      const errName = err instanceof DOMException ? err.name : "";
+      if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        reportHint(ui.micNotFound);
+      } else if (errName === "NotReadableError" || errName === "TrackStartError") {
+        reportHint(ui.micBusy);
+      } else {
+        reportHint(ui.micDenied);
+      }
     }
   };
 
   return (
-    <div style={{ display: "inline-flex", flexDirection: "column", gap: "4px" }}>
+    <div style={{ display: "inline-flex", flexDirection: "column", gap: "4px", alignItems: "flex-end" }}>
       <button
         type="button"
         disabled={disabled || transcribing}
@@ -214,9 +246,40 @@ export function VoiceInputButton({
           : ui.speak}
       </button>
       {hint && (
-        <span className="muted" style={{ fontSize: "0.72rem", maxWidth: "280px" }}>
-          {hint}
-        </span>
+        <div
+          className="muted"
+          style={{
+            fontSize: "0.72rem",
+            maxWidth: "320px",
+            display: "flex",
+            alignItems: "flex-start",
+            gap: "6px",
+            background: recording ? "var(--primary-soft)" : "#f8fafc",
+            border: "1px solid var(--border)",
+            borderRadius: "8px",
+            padding: "6px 8px",
+          }}
+        >
+          <span>{hint}</span>
+          {!recording && (
+            <button
+              type="button"
+              onClick={() => reportHint("")}
+              aria-label="Dismiss voice message"
+              style={{
+                border: "none",
+                background: "transparent",
+                cursor: "pointer",
+                padding: 0,
+                lineHeight: 1,
+                color: "var(--muted)",
+                fontWeight: 700,
+              }}
+            >
+              ×
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

@@ -29,6 +29,7 @@ EDGE_TTS_EN_VOICE = os.getenv("EDGE_TTS_EN_VOICE", "en-IN-NeerjaNeural").strip()
 _FASTER_WHISPER_MODEL = None
 _OPENAI_WHISPER_MODEL = None
 _PIPER_VOICE_CACHE: dict[str, object] = {}
+_TTS_AUDIO_CACHE: dict[tuple[str, str], tuple[bytes, str, str]] = {}
 
 _SMALL_EN_NUMBERS: dict[int, str] = {
     0: "zero",
@@ -232,7 +233,26 @@ def transcribe_audio_bytes(
         if importlib.util.find_spec("faster_whisper") is not None:
             try:
                 model = _get_faster_whisper_model()
-                segments, _ = model.transcribe(str(tmp_path), language=lang, vad_filter=True)
+                script_prompt = (
+                    "नमस्ते, यह हिन्दी वाक्य है।"
+                    if lang == "hi"
+                    else ("ನಮಸ್ಕಾರ, ಇದು ಕನ್ನಡ ವಾಕ್ಯವಾಗಿದೆ." if lang == "kn" else None)
+                )
+                try:
+                    segments, _ = model.transcribe(
+                        str(tmp_path),
+                        language=lang,
+                        beam_size=1,
+                        vad_filter=True,
+                        initial_prompt=script_prompt,
+                    )
+                except Exception:
+                    segments, _ = model.transcribe(
+                        str(tmp_path),
+                        language=lang,
+                        beam_size=1,
+                        initial_prompt=script_prompt,
+                    )
                 text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
                 latency_ms = int((time.monotonic() - start) * 1000)
                 return {
@@ -362,8 +382,10 @@ def _synthesize_with_piper_python(clean_text: str, model_path: Path) -> Optional
     if importlib.util.find_spec("piper_tts") is None and importlib.util.find_spec("piper") is None:
         return None
     try:
+        from piper_tts.config import SynthesisConfig
         from piper_tts.voice import PiperVoice
     except ImportError:
+        SynthesisConfig = None  # type: ignore
         from piper.voice import PiperVoice  # type: ignore
 
     key = str(model_path.resolve())
@@ -374,7 +396,11 @@ def _synthesize_with_piper_python(clean_text: str, model_path: Path) -> Optional
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav_file:
-        voice.synthesize_wav(clean_text, wav_file)
+        if SynthesisConfig is not None:
+            syn_cfg = SynthesisConfig(length_scale=1.05, sentence_silence=0.15)
+            voice.synthesize_wav(clean_text, wav_file, syn_config=syn_cfg)
+        else:
+            voice.synthesize_wav(clean_text, wav_file)
     wav_bytes = buf.getvalue()
     return wav_bytes if len(wav_bytes) > 44 else None
 
@@ -391,7 +417,7 @@ def _synthesize_with_edge_tts(clean_text: str, language: str) -> Optional[tuple[
     }.get(language, EDGE_TTS_EN_VOICE)
 
     async def _run() -> bytes:
-        communicate = edge_tts.Communicate(clean_text, voice_name)
+        communicate = edge_tts.Communicate(clean_text, voice_name, rate="-5%")
         chunks: list[bytes] = []
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio" and chunk.get("data"):
@@ -432,6 +458,29 @@ def synthesize_speech_bytes(text: str, language: str = "en") -> dict:
             "cleaned_text": "",
             "fallback": "browser",
             "reason": "No text provided for speech synthesis.",
+        }
+
+    cache_key = (lang, clean_text)
+    if cache_key in _TTS_AUDIO_CACHE:
+        cached_bytes, cached_mime, cached_route = _TTS_AUDIO_CACHE[cache_key]
+        return {
+            "available": True,
+            "audio_bytes": cached_bytes,
+            "media_type": cached_mime,
+            "route": f"cache({cached_route})",
+            "cleaned_text": clean_text,
+        }
+
+    def _cache_and_return(audio_bytes: bytes, media_type: str, route: str) -> dict:
+        if len(_TTS_AUDIO_CACHE) >= 48:
+            _TTS_AUDIO_CACHE.pop(next(iter(_TTS_AUDIO_CACHE)))
+        _TTS_AUDIO_CACHE[cache_key] = (audio_bytes, media_type, route)
+        return {
+            "available": True,
+            "audio_bytes": audio_bytes,
+            "media_type": media_type,
+            "route": route,
+            "cleaned_text": clean_text,
         }
 
     # 1. Configurable local/external Kannada TTS
@@ -489,13 +538,7 @@ def synthesize_speech_bytes(text: str, language: str = "en") -> dict:
         try:
             wav_bytes = _synthesize_with_piper_python(clean_text, piper_model)
             if wav_bytes:
-                return {
-                    "available": True,
-                    "audio_bytes": wav_bytes,
-                    "media_type": "audio/wav",
-                    "route": f"piper:{piper_model.name}",
-                    "cleaned_text": clean_text,
-                }
+                return _cache_and_return(wav_bytes, "audio/wav", f"piper:{piper_model.name}")
         except Exception:
             pass
 
@@ -534,13 +577,7 @@ def synthesize_speech_bytes(text: str, language: str = "en") -> dict:
     edge_res = _synthesize_with_edge_tts(clean_text, lang)
     if edge_res is not None:
         audio_bytes, voice_name = edge_res
-        return {
-            "available": True,
-            "audio_bytes": audio_bytes,
-            "media_type": "audio/mpeg",
-            "route": f"edge-tts:{voice_name}",
-            "cleaned_text": clean_text,
-        }
+        return _cache_and_return(audio_bytes, "audio/mpeg", f"edge-tts:{voice_name}")
 
     env_hint = {
         "en": "PIPER_EN_MODEL",
@@ -555,3 +592,27 @@ def synthesize_speech_bytes(text: str, language: str = "en") -> dict:
         "fallback": "browser",
         "reason": f"No offline or online TTS backend available ({env_hint}); using browser speechSynthesis.",
     }
+
+
+def warmup_voice_models() -> dict:
+    """Preloads Piper en/hi models and local faster-whisper into memory on startup."""
+    status = {"piper_en": False, "piper_hi": False, "whisper": False}
+    for lang, key in (("en", "piper_en"), ("hi", "piper_hi")):
+        model_path = _resolve_piper_model(lang)
+        if model_path:
+            try:
+                from piper_tts.voice import PiperVoice
+
+                resolved = str(model_path.resolve())
+                if resolved not in _PIPER_VOICE_CACHE:
+                    _PIPER_VOICE_CACHE[resolved] = PiperVoice.load(resolved)
+                status[key] = True
+            except Exception:
+                pass
+    if importlib.util.find_spec("faster_whisper") is not None:
+        try:
+            _get_faster_whisper_model()
+            status["whisper"] = True
+        except Exception:
+            pass
+    return status
