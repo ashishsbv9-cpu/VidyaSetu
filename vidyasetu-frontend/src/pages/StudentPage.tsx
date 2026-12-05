@@ -1,67 +1,115 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { api, getStoredToken } from "../api";
 import { FileQnaBox } from "../components/FileQnaBox";
 import { InteractiveVisual } from "../components/InteractiveVisual";
+import { SubjectJoinPanel } from "../components/SubjectJoinPanel";
 import { VoiceListenButton } from "../components/VoiceControls";
+import {
+  triggerCorrectAnswerVfx,
+  triggerVictoryShower,
+  triggerWrongAnswerVfx,
+} from "../utils/sakugaVfx";
 import type {
   AnswerResponse,
+  AuthUser,
+  ClassroomFileItem,
+  ClassroomInfo,
   Language,
   Question,
-  Student,
   StudentResult,
-  SyllabusFile,
   TutorResponse,
 } from "../types";
 
-export function StudentPage() {
-  const [students, setStudents] = useState<Student[]>([]);
-  const [syllabi, setSyllabi] = useState<SyllabusFile[]>([]);
-  const [selectedFile, setSelectedFile] = useState<string>("");
-  const [selectedStudent, setSelectedStudent] = useState<Student | null>(null);
-  const [language, setLanguage] = useState<Language>("en");
+interface StudentPageProps {
+  user: AuthUser;
+}
 
-  const [phase, setPhase] = useState<"pre" | "adaptive" | "post" | "done">("pre");
+interface ApprovedWorksheetItem {
+  id: number;
+  topic: string;
+  items_json: string;
+  status: string;
+}
+
+const API_BASE = import.meta.env.VITE_API_URL || "http://127.0.0.1:8000";
+
+export function StudentPage({ user }: StudentPageProps) {
+  const [activeClassroom, setActiveClassroom] = useState<ClassroomInfo | null>(
+    null
+  );
+  const [selectedFile, setSelectedFile] = useState<string>("");
+  const [selectedDisplayName, setSelectedDisplayName] = useState<string>("");
+  const [sessionActive, setSessionActive] = useState(false);
+  const [language, setLanguage] = useState<Language>(user.language || "en");
+
+  const [phase, setPhase] = useState<"pre" | "adaptive" | "post" | "done">(
+    "pre"
+  );
   const [sessionId, setSessionId] = useState<number | null>(null);
   const [questions, setQuestions] = useState<Question[]>([]);
   const [qIndex, setQIndex] = useState(0);
-  const [adaptiveQuestion, setAdaptiveQuestion] = useState<Question | null>(null);
+  const [adaptiveQuestion, setAdaptiveQuestion] = useState<Question | null>(
+    null
+  );
   const [adaptiveWhy, setAdaptiveWhy] = useState<string>("");
 
   const [lastAnswer, setLastAnswer] = useState<AnswerResponse | null>(null);
   const [chosenOptionIdx, setChosenOptionIdx] = useState<number | null>(null);
   const [tutor, setTutor] = useState<TutorResponse | null>(null);
   const [result, setResult] = useState<StudentResult | null>(null);
+  const [classroomWorksheets, setClassroomWorksheets] = useState<
+    ApprovedWorksheetItem[]
+  >([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const loadLobby = async () => {
-    try {
-      const [studRes, sylRes] = await Promise.all([
-        api.getStudents(),
-        api.getSyllabi(),
-      ]);
-      setStudents(studRes.students);
-      setSyllabi(sylRes.syllabi);
-      setSelectedFile((prev) => {
-        if (prev && sylRes.syllabi.some((s) => s.filename === prev)) {
-          return prev;
-        }
-        return sylRes.syllabi[0]?.filename || "";
-      });
-    } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Failed to load student setup");
-    }
-  };
+  const loadApprovedWorksheets = useCallback(
+    async (joinCode: string) => {
+      try {
+        const token = getStoredToken();
+        const headers: HeadersInit = token
+          ? { Authorization: `Bearer ${token}` }
+          : {};
+        const res = await fetch(
+          `${API_BASE}/api/classrooms/${encodeURIComponent(
+            joinCode
+          )}/materials?student_id=${encodeURIComponent(user.id)}&strict=true`,
+          { headers }
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          worksheets?: ApprovedWorksheetItem[];
+        };
+        setClassroomWorksheets(data.worksheets || []);
+      } catch {
+        // non-blocking
+      }
+    },
+    [user.id]
+  );
 
   useEffect(() => {
-    loadLobby();
-  }, []);
+    if (!sessionActive || !activeClassroom?.join_code) return;
+    const code = activeClassroom.join_code;
+    let active = true;
+    const syncWorksheets = async () => {
+      if (active) {
+        await loadApprovedWorksheets(code);
+      }
+    };
+    syncWorksheets();
+    window.addEventListener("focus", syncWorksheets);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", syncWorksheets);
+    };
+  }, [sessionActive, activeClassroom?.join_code, phase, loadApprovedWorksheets]);
 
   const startPhase = async (
-    student: Student,
     targetPhase: "pre" | "post",
     lang: Language,
-    syllabusFilename: string
+    syllabusFilename: string,
+    classroomId: string
   ) => {
     setLoading(true);
     setError("");
@@ -70,18 +118,41 @@ export function StudentPage() {
     setTutor(null);
     try {
       const data = await api.startSession(
-        student.id,
+        user.id,
         targetPhase,
         lang,
-        syllabusFilename || undefined
+        syllabusFilename,
+        classroomId
       );
+      if (data.questions.length === 0) {
+        if (targetPhase === "post") {
+          const finalRes = await api.getResult(
+            user.id,
+            syllabusFilename || undefined,
+            classroomId
+          );
+          setResult(finalRes);
+          setPhase("done");
+          triggerVictoryShower(window.innerWidth / 2, window.innerHeight * 0.36);
+          return;
+        }
+        const postData = await api.startSession(
+          user.id,
+          "post",
+          lang,
+          syllabusFilename,
+          classroomId
+        );
+        setSessionId(postData.session_id);
+        setQuestions(postData.questions);
+        setQIndex(0);
+        setPhase("post");
+        return;
+      }
       setSessionId(data.session_id);
       setQuestions(data.questions);
       setQIndex(0);
       setPhase(targetPhase);
-      if (data.syllabus_file) {
-        setSelectedFile(data.syllabus_file);
-      }
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : "Failed to start session");
     } finally {
@@ -89,26 +160,35 @@ export function StudentPage() {
     }
   };
 
-  const handleSelectStudent = (s: Student) => {
-    if (!selectedFile) {
-      setError("Please select a teacher-uploaded .txt file first.");
-      return;
-    }
-    setSelectedStudent(s);
-    setLanguage(s.language);
+  const handleStartClassroomPractice = (
+    classroom: ClassroomInfo,
+    fileItem: ClassroomFileItem
+  ) => {
+    setActiveClassroom(classroom);
+    setSelectedFile(fileItem.syllabus_file);
+    setSelectedDisplayName(fileItem.display_filename);
+    setSessionActive(true);
     setResult(null);
-    startPhase(s, "pre", s.language, selectedFile);
+    startPhase("pre", language, fileItem.syllabus_file, classroom.id);
   };
 
   const handleLanguageChange = (lang: Language) => {
     setLanguage(lang);
-    if (selectedStudent && (phase === "pre" || phase === "post")) {
-      startPhase(selectedStudent, phase, lang, selectedFile);
+    if (
+      sessionActive &&
+      activeClassroom &&
+      selectedFile &&
+      (phase === "pre" || phase === "post")
+    ) {
+      startPhase(phase, lang, selectedFile, activeClassroom.id);
     }
   };
 
-  const handleOptionClick = async (optionIdx: number) => {
-    if (!selectedStudent || sessionId === null || lastAnswer !== null) return;
+  const handleOptionClick = async (
+    optionIdx: number,
+    btnEl: HTMLButtonElement | null
+  ) => {
+    if (!sessionActive || sessionId === null || lastAnswer !== null) return;
     const isAdaptive = phase === "adaptive";
     const currentQ = isAdaptive ? adaptiveQuestion : questions[qIndex];
     if (!currentQ) return;
@@ -125,17 +205,23 @@ export function StudentPage() {
         isAdaptive
       );
       setLastAnswer(ans);
+      if (ans.diagnosis.correct) {
+        triggerCorrectAnswerVfx(btnEl);
+      } else {
+        triggerWrongAnswerVfx(btnEl);
+      }
 
       if (!ans.diagnosis.correct && ans.diagnosis.misconception_id) {
         const exp = await api.explainMisconception(
-          selectedStudent.id,
+          user.id,
           currentQ.id,
           ans.diagnosis.misconception_id,
           language,
           selectedFile || undefined,
           {
             source_filename: selectedFile || undefined,
-            context_text: currentQ.prompt,
+            classroom_id: activeClassroom?.id,
+            chosen_option_index: optionIdx,
           }
         );
         setTutor(exp);
@@ -149,8 +235,53 @@ export function StudentPage() {
     }
   };
 
+  const handleShowCorrectVisual = async () => {
+    if (!sessionActive || sessionId === null || !lastAnswer?.diagnosis.correct) {
+      return;
+    }
+    const currentQ = phase === "adaptive" ? adaptiveQuestion : questions[qIndex];
+    if (!currentQ) return;
+    setLoading(true);
+    setError("");
+    try {
+      const promptMsg =
+        language === "hi"
+          ? "यह उत्तर सही क्यों है? इंटरैक्टिव दृश्य और चरण दिखाएँ"
+          : language === "kn"
+          ? "ಈ ಉತ್ತರ ಏಕೆ ಸರಿಯಾಗಿದೆ? ಸಂವಾದಾತ್ಮಕ ದೃಶ್ಯ ಮತ್ತು ಹಂತಗಳನ್ನು ತೋರಿಸಿ"
+          : "Why does this answer work? Show an interactive visual proof.";
+      const fu = await api.askTutorFollowup({
+        student_id: user.id,
+        session_id: sessionId,
+        question_id: currentQ.id,
+        user_message: promptMsg,
+        chosen_option_index: chosenOptionIdx,
+        misconception_id: null,
+        language,
+        source_filename: selectedFile || undefined,
+        classroom_id: activeClassroom?.id,
+        history: [],
+      });
+      setTutor({
+        explanation: fu.reply,
+        citation: fu.citation,
+        chunk_id: null,
+        route: fu.route,
+        latency_ms: fu.latency_ms,
+        cache_hit: false,
+        visual_spec: fu.visual_spec,
+      });
+    } catch (e: unknown) {
+      setError(
+        e instanceof Error ? e.message : "Failed to load visual explanation"
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleContinue = async () => {
-    if (!selectedStudent) return;
+    if (!sessionActive || !activeClassroom) return;
 
     if (phase === "pre") {
       if (lastAnswer && !lastAnswer.diagnosis.correct) {
@@ -168,7 +299,7 @@ export function StudentPage() {
         setChosenOptionIdx(null);
         setTutor(null);
       } else {
-        await startPhase(selectedStudent, "post", language, selectedFile);
+        await startPhase("post", language, selectedFile, activeClassroom.id);
       }
     } else if (phase === "adaptive") {
       setAdaptiveQuestion(null);
@@ -180,7 +311,7 @@ export function StudentPage() {
         setTutor(null);
         setPhase("pre");
       } else {
-        await startPhase(selectedStudent, "post", language, selectedFile);
+        await startPhase("post", language, selectedFile, activeClassroom.id);
       }
     } else if (phase === "post") {
       if (qIndex + 1 < questions.length) {
@@ -193,11 +324,13 @@ export function StudentPage() {
         setError("");
         try {
           const finalRes = await api.getResult(
-            selectedStudent.id,
-            selectedFile || undefined
+            user.id,
+            selectedFile || undefined,
+            activeClassroom.id
           );
           setResult(finalRes);
           setPhase("done");
+          triggerVictoryShower(window.innerWidth / 2, window.innerHeight * 0.36);
         } catch (e: unknown) {
           setError(e instanceof Error ? e.message : "Failed to load results");
         } finally {
@@ -208,110 +341,60 @@ export function StudentPage() {
   };
 
   const handleExitSession = () => {
-    setSelectedStudent(null);
+    setSessionActive(false);
     setAdaptiveQuestion(null);
     setAdaptiveWhy("");
     setLastAnswer(null);
     setChosenOptionIdx(null);
     setTutor(null);
     setResult(null);
-    loadLobby();
+    setClassroomWorksheets([]);
   };
 
-  if (!selectedStudent) {
-    const chosenSyllabus = syllabi.find((s) => s.filename === selectedFile);
+  if (!sessionActive || !activeClassroom) {
     return (
       <div className="container stack">
         <div className="row-between">
           <div>
-            <h1 style={{ margin: "0 0 6px" }}>Select Study File & Student</h1>
+            <h1 style={{ margin: "0 0 6px" }}>
+              {user.avatar} Welcome, {user.display_name}
+            </h1>
             <p className="muted" style={{ margin: 0 }}>
-              Choose the `.txt` file uploaded by your teacher, then pick your
-              student profile to start questions generated from it.
+              Join a classroom with your teacher&apos;s code and enter any
+              classroom to select its private study materials and start
+              practice.
             </p>
           </div>
-          <button onClick={loadLobby} className="btn btn-sm">
-            Refresh Files
-          </button>
         </div>
 
         {error && <div className="alert alert-error">{error}</div>}
 
-        <div className="card stack" style={{ gap: "12px" }}>
-          <div className="row-between">
-            <strong style={{ fontSize: "0.95rem" }}>
-              1. Select Teacher Syllabus File (.txt)
-            </strong>
-            {chosenSyllabus && (
-              <span className="pill">
-                {chosenSyllabus.question_count > 0
-                  ? `${chosenSyllabus.question_count} questions ready`
-                  : "Questions generate on start"}
-              </span>
-            )}
-          </div>
-
-          {syllabi.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>
-              No syllabus files found yet. Ask your teacher to upload a `.txt`
-              file in Teacher View.
-            </p>
-          ) : (
-            <select
-              value={selectedFile}
-              onChange={(e) => setSelectedFile(e.target.value)}
-              className="select"
-            >
-              {syllabi.map((item) => (
-                <option key={item.id} value={item.filename}>
-                  {item.filename} — {item.topic} (
-                  {item.question_count > 0
-                    ? `${item.question_count} Qs`
-                    : "auto-generate"}
-                  )
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <div className="stack" style={{ gap: "10px" }}>
-          <strong style={{ fontSize: "0.95rem" }}>
-            2. Select Student Profile
-          </strong>
-          <div className="grid-4">
-            {students.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => handleSelectStudent(s)}
-                disabled={!selectedFile}
-                className="student-card"
-              >
-                <span style={{ fontSize: "2.2rem" }}>{s.avatar}</span>
-                <strong>{s.display_name}</strong>
-                <span className="pill" style={{ textTransform: "uppercase" }}>
-                  {s.language}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <SubjectJoinPanel
+          studentId={user.id}
+          language={language}
+          onChangeLanguage={setLanguage}
+          activeClassroom={activeClassroom}
+          onSelectClassroom={setActiveClassroom}
+          selectedFileKey={selectedFile}
+          onSelectFileKey={setSelectedFile}
+          onStartClassroomPractice={handleStartClassroomPractice}
+        />
       </div>
     );
   }
 
   const activeQuestion =
     phase === "adaptive" ? adaptiveQuestion : questions[qIndex];
-  const activeSyllabus = syllabi.find((s) => s.filename === selectedFile);
+  const shownFileLabel = selectedDisplayName || selectedFile;
 
   return (
     <div className="container stack">
       {/* Top Bar */}
       <div className="card row-between">
         <div className="row">
-          <span style={{ fontSize: "1.8rem" }}>{selectedStudent.avatar}</span>
+          <span style={{ fontSize: "1.8rem" }}>{user.avatar}</span>
           <div>
-            <strong>{selectedStudent.display_name}</strong>
+            <strong>{user.display_name}</strong>
             <div className="muted" style={{ textTransform: "uppercase" }}>
               Phase: {phase}
               {phase !== "adaptive" && phase !== "done" && questions.length > 0
@@ -319,10 +402,11 @@ export function StudentPage() {
                 : ""}
             </div>
           </div>
-          {selectedFile && (
-            <span className="pill" title={activeSyllabus?.topic || selectedFile}>
-              File: {selectedFile}
-            </span>
+          <span className="pill">
+            [{activeClassroom.join_code}] {activeClassroom.subject_name}
+          </span>
+          {shownFileLabel && (
+            <span className="pill">File: {shownFileLabel}</span>
           )}
         </div>
 
@@ -346,7 +430,7 @@ export function StudentPage() {
             ಕನ್ನಡ
           </button>
           <button onClick={handleExitSession} className="link-btn">
-            Exit Session
+            Back to {activeClassroom.subject_name}
           </button>
         </div>
       </div>
@@ -363,7 +447,10 @@ export function StudentPage() {
               ? "ಭೇಷ್! ನಿಮ್ಮ ಅಭ್ಯಾಸ ಪೂರ್ಣಗೊಂಡಿದೆ"
               : "Great work! Topic Loop Completed"}
           </h2>
-          <div className="muted">Source File: {selectedFile}</div>
+          <div className="muted">
+            Class: {activeClassroom.subject_name} • Source File:{" "}
+            {shownFileLabel}
+          </div>
           <div className="grid-3">
             <div className="stat-box">
               <div className="muted">Pre-Test</div>
@@ -386,7 +473,7 @@ export function StudentPage() {
           </div>
           <button
             onClick={() =>
-              startPhase(selectedStudent, "pre", language, selectedFile)
+              startPhase("pre", language, selectedFile, activeClassroom.id)
             }
             className="btn btn-primary btn-full"
           >
@@ -399,7 +486,7 @@ export function StudentPage() {
       {phase !== "done" && loading && !activeQuestion && (
         <div className="card">
           <div style={{ color: "var(--primary)", fontSize: "0.9rem" }}>
-            Loading questions from {selectedFile}...
+            Loading questions from {shownFileLabel}...
           </div>
         </div>
       )}
@@ -420,24 +507,38 @@ export function StudentPage() {
           </h2>
 
           <div className="stack" style={{ gap: "10px" }}>
-            {activeQuestion.options.map((opt, idx) => (
-              <button
-                key={idx}
-                disabled={loading || lastAnswer !== null}
-                onClick={() => handleOptionClick(idx)}
-                className="option-btn"
-                style={
-                  chosenOptionIdx === idx
-                    ? {
-                        borderColor: "var(--primary)",
-                        background: "var(--primary-soft)",
-                      }
-                    : undefined
-                }
-              >
-                {opt}
-              </button>
-            ))}
+            {activeQuestion.options.map((opt, idx) => {
+              const isChosen = chosenOptionIdx === idx;
+              const verdictClass =
+                isChosen && lastAnswer
+                  ? lastAnswer.diagnosis.correct
+                    ? "is-correct"
+                    : "is-wrong"
+                  : "";
+              return (
+                <button
+                  key={idx}
+                  disabled={loading || lastAnswer !== null}
+                  onClick={(e) => handleOptionClick(idx, e.currentTarget)}
+                  className={`option-btn ${verdictClass}`}
+                  style={
+                    isChosen && !lastAnswer
+                      ? {
+                          borderColor: "var(--ink)",
+                          background: "var(--primary-soft)",
+                        }
+                      : undefined
+                  }
+                >
+                  {opt}
+                  {isChosen && lastAnswer
+                    ? lastAnswer.diagnosis.correct
+                      ? " ✓"
+                      : " ✗"
+                    : ""}
+                </button>
+              );
+            })}
           </div>
 
           {loading && (
@@ -474,6 +575,24 @@ export function StudentPage() {
             </span>
           </div>
 
+          {lastAnswer.diagnosis.correct && !tutor && (
+            <div>
+              <button
+                type="button"
+                onClick={handleShowCorrectVisual}
+                disabled={loading}
+                className="btn btn-sm"
+                style={{ background: "var(--yellow-soft)" }}
+              >
+                {language === "hi"
+                  ? "🔍 इंटरैक्टिव दृश्य प्रमाण देखें"
+                  : language === "kn"
+                  ? "🔍 ಸಂವಾದಾತ್ಮಕ ದೃಶ್ಯ ಪುರಾವೆ ನೋಡಿ"
+                  : "🔍 Why does this work? (Interactive Visual)"}
+              </button>
+            </div>
+          )}
+
           {tutor && (
             <div className="tutor-box stack" style={{ gap: "10px" }}>
               <div className="row-between">
@@ -504,7 +623,7 @@ export function StudentPage() {
                 <VoiceListenButton
                   text={tutor.explanation}
                   language={language}
-                  studentId={selectedStudent.id}
+                  studentId={user.id}
                 />
                 <div className="muted" style={{ fontSize: "0.72rem" }}>
                   Route: {tutor.route} ({tutor.latency_ms} ms)
@@ -524,10 +643,74 @@ export function StudentPage() {
         </div>
       )}
 
+      {classroomWorksheets.length > 0 && (
+        <div className="card stack" style={{ gap: "10px" }}>
+          <div className="row-between">
+            <div>
+              <strong style={{ fontSize: "0.95rem" }}>
+                📝 Approved Classroom Worksheets ({classroomWorksheets.length})
+              </strong>
+              <div className="muted">
+                Released by your teacher for [{activeClassroom.join_code}]{" "}
+                {activeClassroom.subject_name}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadApprovedWorksheets(activeClassroom.join_code)}
+              className="btn btn-sm"
+            >
+              Refresh Worksheets
+            </button>
+          </div>
+          {classroomWorksheets.map((ws) => {
+            let body = ws.items_json;
+            try {
+              body =
+                (JSON.parse(ws.items_json) as { draft?: string }).draft ||
+                ws.items_json;
+            } catch {
+              // keep raw
+            }
+            return (
+              <div
+                key={ws.id}
+                className="queue-item worksheet stack"
+                style={{ gap: "6px" }}
+              >
+                <div className="row-between">
+                  <strong>{ws.topic}</strong>
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="btn btn-sm"
+                  >
+                    Print Worksheet
+                  </button>
+                </div>
+                <pre
+                  style={{
+                    margin: 0,
+                    whiteSpace: "pre-wrap",
+                    fontFamily: "inherit",
+                    fontSize: "0.84rem",
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {body}
+                </pre>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {selectedFile && (
         <FileQnaBox
           syllabusFile={selectedFile}
-          studentId={selectedStudent.id}
+          displayFilename={shownFileLabel}
+          classroomId={activeClassroom.id}
+          studentId={user.id}
           defaultLanguage={language}
           activeQuiz={
             phase !== "done" && activeQuestion
